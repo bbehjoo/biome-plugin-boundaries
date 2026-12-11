@@ -1,0 +1,1 @@
+{ "compilerOptions": { "baseUrl": ".", "paths": { "@lib/data": ["packages/data/src/index.ts"] } } }

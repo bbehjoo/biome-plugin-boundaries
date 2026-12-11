@@ -1,0 +1,1 @@
+{ "name": "layered", "private": true, "type": "module", "imports": { "#infra/*": "./src/infra/*.ts" } }

@@ -1,0 +1,4 @@
+{
+  // comment, and a trailing comma below
+  "compilerOptions": { "strict": true, "paths": { "@/*": ["./src/*"], "~infra": ["./src/infra/index.ts"], }, },
+}

@@ -1,0 +1,6 @@
+{
+  "plugins": ["./boundaries.js"],
+  "linter": { "rules": { "preset": "none" } },
+  "formatter": { "enabled": false },
+  "assist": { "enabled": false }
+}

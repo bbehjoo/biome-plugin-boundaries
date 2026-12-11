@@ -1,8 +1,4 @@
-import { boundaries } from "biome-plugin-boundaries-placeholder";
-import project from "./boundaries.project.js";
-
-export const boundary = boundaries({
-  project,
+export default {
   layers: {
     api: "src/features/*/index.ts",
     shared: "src/shared/**",
@@ -21,4 +17,4 @@ export const boundary = boundaries({
     { from: "features", deny: "features" },
     { from: "shared", deny: "*" },
   ],
-});
+};

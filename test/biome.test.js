@@ -1,34 +1,53 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { NAME, biome, check, expected, setup, short, sync } from "./helpers.js";
 
-for (const flags of [[], ["--files"]]) {
-  const mode = flags.length ? "with file list" : "without file list";
-  for (const fixture of ["layered", "monorepo"]) {
-    test(`${fixture}, ${mode}: exactly the marked imports are reported`, () => {
-      const dir = setup(fixture, `${fixture}${flags.join("")}`);
-      assert.equal(sync(dir, ...flags).status, 0);
-      const r = check(dir);
-      const want = expected(dir);
-      assert.ok(want.length > 5);
-      assert.deepEqual(short(r.found), want);
-      assert.equal(r.status, 1);
-      assert.ok(r.found.every((d) => d.level === "error"));
-    });
-  }
+for (const fixture of ["layered", "monorepo"]) {
+  test(`${fixture}: exactly the marked imports are reported`, () => {
+    const dir = setup(fixture);
+    const s = sync(dir);
+    assert.equal(s.status, 0, s.stderr);
+    const r = check(dir);
+    const want = expected(dir);
+    assert.ok(want.length > 5);
+    assert.deepEqual(short(r.found), want);
+    assert.equal(r.status, 1);
+    assert.ok(r.found.every((d) => d.level === "error"));
+  });
 }
 
-/** A throwaway project: domain/a.ts with the given source, infra/db.ts, and a config without the generated file. */
-function tiny(name, config, source) {
+const put = (dir, tree) => {
+  for (const [f, text] of Object.entries(tree)) {
+    mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+    writeFileSync(path.join(dir, f), typeof text === "string" ? text : JSON.stringify(text));
+  }
+};
+
+/** A throwaway project: domain/a.ts with the given source, infra/db.ts, more files, and the config. */
+function project(name, config, source, tree = {}) {
   const dir = setup("tiny", name);
-  writeFileSync(path.join(dir, "boundaries.js"), `import { boundaries } from "biome-plugin-boundaries-placeholder";\nexport const boundary = boundaries(${config});\n`);
-  if (source) writeFileSync(path.join(dir, "src/domain/a.ts"), source);
+  put(dir, { "boundaries.config.mjs": `export default ${config};\n`, ...tree });
+  if (source) put(dir, { "src/domain/a.ts": source });
+  return dir;
+}
+/** The same, after a sync that has to succeed. */
+function tiny(...args) {
+  const dir = project(...args);
+  const s = sync(dir);
+  assert.equal(s.status, 0, s.stderr);
   return dir;
 }
 const LAYERS = `layers: { domain: "src/domain/**", infra: "src/infra/**" }`;
 const at = (r) => r.found.map((d) => `${d.line}`);
+const refused = (name, config, reason, tree) => {
+  const dir = project(name, config, undefined, tree);
+  const s = sync(dir);
+  assert.equal(s.status, 1, s.stdout);
+  assert.match(s.stderr, reason);
+  assert.doesNotMatch(s.stderr, /^\s+at /m);
+};
 
 test("full message and position", () => {
   const r = check(tiny("message", `{ ${LAYERS} }`));
@@ -60,47 +79,83 @@ test("type-only imports: checked by default, or ignored", () => {
   assert.deepEqual(at(check(tiny("types-ignore", `{ ${LAYERS}, typeImports: "ignore" }`, TYPES))), ["3"]);
 });
 
-test("severity warn does not fail the run", () => {
+test("severity warning does not fail the run", () => {
   const r = check(tiny("warn", `{ ${LAYERS}, severity: "warning" }`));
   assert.deepEqual(r.found.map((d) => d.level), ["warning"]);
   assert.equal(r.status, 0);
 });
 
-test("aliases can be written by hand, without the generated file", () => {
-  const dir = tiny("alias", `{ ${LAYERS}, aliases: { "@/*": "src/*" } }`, `import { db } from "@/infra/db";\nexport default db;\n`);
-  assert.deepEqual(at(check(dir)), ["1"]);
-});
-
-test("an alias that is not configured gives a warning", () => {
-  const dir = tiny("alias-missing", `{ ${LAYERS} }`, `import { db } from "@/infra/db";\nexport default db;\n`);
+test("without the generated file the run fails", () => {
+  const dir = project("not-synced", `{ ${LAYERS} }`);
   const r = check(dir);
-  assert.deepEqual(r.found.map((d) => [d.level, d.message]), [["warning", 'Boundaries cannot tell where "@/infra/db" points. Add it to "aliases" or run "npx biome-boundaries sync".']]);
-  assert.equal(r.status, 0);
+  assert.equal(r.status, 1);
+  assert.match(r.out, /boundaries\.generated\.mjs|module not found|plugin/i);
 });
 
-test("config mistakes fail the run and say why", () => {
+test("aliases can be written by hand, and an unknown one fails the run", () => {
+  const source = `import { db } from "@/infra/db";\nexport default db;\n`;
+  assert.deepEqual(at(check(tiny("alias", `{ ${LAYERS}, aliases: { "@/*": "src/*" } }`, source))), ["1"]);
+  const r = check(tiny("alias-missing", `{ ${LAYERS} }`, source));
+  assert.equal(r.status, 1);
+  assert.match(r.found[0].message, /^Boundaries cannot tell where "@\/infra\/db" points, so it was not checked/);
+});
+
+test("config mistakes stop sync and say why", () => {
   for (const [name, config, reason] of [
     ["bad-layer", `{ ${LAYERS}, rules: [{ from: "domian", allow: "infra" }] }`, /unknown layer "domian"/],
     ["bad-key", `{ ${LAYERS}, rulez: [] }`, /unknown option "rulez"/],
     ["no-layers", `{}`, /define at least one layer/],
-  ]) {
-    const r = check(tiny(name, config));
-    assert.match(r.out, reason);
-    assert.equal(r.status, 1);
+    ["bad-severity", `{ ${LAYERS}, severity: "warn" }`, /severity must be one of error, warning/],
+    ["bad-isolate", `{ layers: { domain: { files: "src/*/**", isolate: "true" } } }`, /isolate must be true or false/],
+    ["typo", `{ layers: { domain: "src/domian/**" } }`, /Layer "domain": no file matches "src\/domian\/\*\*"/],
+    ["typo-in-list", `{ layers: { domain: ["src/domain/**", "src/domian/**"] } }`, /no file matches "src\/domian\/\*\*"/],
+    ["shadowed", `{ layers: { all: "src/**", domain: "src/domain/**" } }`, /"domain": every file it matches already belongs to a layer above/],
+    ["slash", `{ layers: { domain: "/src/domain/**" } }`, /starts with a slash/],
+    ["backslash", `{ layers: { domain: "src\\\\domain\\\\**" } }`, /has a backslash/],
+    ["negated", `{ layers: { domain: "!src/domain/**" } }`, /not supported/],
+    ["isolate-flat", `{ layers: { domain: { files: "src/domain/**", isolate: true } } }`, /isolate needs a glob with one folder per part/],
+    ["wrong-root", `{ root: "src", ${LAYERS} }`, /no file matches/],
+    ["missing-root", `{ root: "nope", ${LAYERS} }`, /does not exist/],
+    ["syntax", `{ layers: `, /Could not load/],
+  ]) refused(name, config, reason);
+});
+
+test("a layer may be empty on purpose, and a folder name alone means everything in it", () => {
+  const dir = tiny("empty-ok", `{ layers: { domain: "src/domain", infra: "./src/infra/", later: { files: "src/later/**", allowEmpty: true } } }`);
+  assert.deepEqual(at(check(dir)), ["1"]);
+});
+
+test("router folders with brackets and parentheses", () => {
+  const dir = tiny("router", `{ layers: { page: "src/app/[id]/(main)/**", infra: "src/infra/**" } }`, undefined, { "src/app/[id]/(main)/page.ts": `import { db } from "../../../infra/db";\nexport default db;\n` });
+  assert.deepEqual(check(dir).found.map((d) => d.file), ["src/app/[id]/(main)/page.ts"]);
+});
+
+test("isolate with the wildcard anywhere before the last part", () => {
+  const tree = { "libs/a/features/x/one.ts": `import "../y/two";\nimport "./three";\n`, "libs/a/features/x/three.ts": "", "libs/a/features/y/two.ts": "", "libs/b/features/x/four.ts": `import "../../../a/features/x/one";\n` };
+  for (const [name, glob] of [["iso-1", "**/features/*/**"], ["iso-2", "libs/*/features/*/**"]]) {
+    const r = check(tiny(name, `{ layers: { features: { files: "${glob}", isolate: true } } }`, undefined, tree));
+    assert.deepEqual(r.found.map((d) => `${d.file}:${d.line}`).sort(), ["libs/a/features/x/one.ts:1", "libs/b/features/x/four.ts:1"]);
   }
 });
 
 test("config in a subfolder with a relative root", () => {
-  const dir = tiny("subfolder", `{ ${LAYERS} }`);
-  mkdirSync(path.join(dir, "config"));
-  writeFileSync(path.join(dir, "config/boundaries.js"), `import { boundaries } from "biome-plugin-boundaries-placeholder";\nexport const boundary = boundaries({ root: "..", ${LAYERS} });\n`);
-  writeFileSync(path.join(dir, "biome.json"), readFileSync(path.join(dir, "biome.json"), "utf8").replace("./boundaries.js", "./config/boundaries.js"));
+  const dir = project("subfolder", `{ ${LAYERS} }`);
+  rmSync(path.join(dir, "boundaries.config.mjs"));
+  put(dir, { "config/boundaries.config.mjs": `export default { root: "..", ${LAYERS} };\n` });
+  const s = sync(dir, "--config", "config/boundaries.config.mjs");
+  assert.equal(s.status, 0, s.stderr);
+  put(dir, { "biome.json": readFileSync(path.join(dir, "biome.json"), "utf8").replace("./boundaries", "./config/boundaries") });
   assert.deepEqual(at(check(dir)), ["1"]);
 });
 
 test("biome run from a subfolder", () => {
   const dir = tiny("cwd", `{ ${LAYERS} }`);
   assert.deepEqual(at(check(path.join(dir, "src"))), ["1"]);
+});
+
+test("a package.json with type commonjs", () => {
+  const dir = tiny("commonjs", `{ ${LAYERS} }`, undefined, { "package.json": { name: "x", type: "commonjs" } });
+  assert.deepEqual(at(check(dir)), ["1"]);
 });
 
 test("package linked into node_modules, as pnpm does", () => {
@@ -113,19 +168,51 @@ test("package linked into node_modules, as pnpm does", () => {
   assert.deepEqual(at(check(dir)), ["1"]);
 });
 
-test("two possible files: the first layer wins without a file list, exact with one", () => {
+test("a file and a folder of the same name are told apart", () => {
   const source = `import { x } from "../thing";\nexport default x;\n`;
-  const cfg = (p) => `{ ${p} layers: { domain: "src/domain/**", open: "src/thing.ts", closed: "src/thing/**" }, rules: [{ from: "domain", allow: "open" }] }`;
-  const dir = tiny("ambiguous", cfg(""), source);
-  mkdirSync(path.join(dir, "src/thing"));
-  writeFileSync(path.join(dir, "src/thing/index.ts"), "export const x = 1;\n");
-  assert.deepEqual(check(dir).found, []);
-  sync(dir, "--files");
-  writeFileSync(path.join(dir, "boundaries.js"), `import { boundaries } from "biome-plugin-boundaries-placeholder";\nimport project from "./boundaries.project.js";\nexport const boundary = boundaries(${cfg("project,")});\n`);
-  assert.deepEqual(at(check(dir)), ["1"]);
+  const config = `{ layers: { domain: "src/domain/**", open: "src/thing.ts", closed: { files: "src/thing/**", allowEmpty: true } }, rules: [{ from: "domain", allow: "open" }] }`;
+  assert.deepEqual(check(tiny("same-name-1", config.replace('"src/thing.ts"', '{ files: "src/thing.ts", allowEmpty: true }'), source, { "src/thing/index.ts": "export const x = 1;\n" })).found.length, 1);
+  assert.deepEqual(check(tiny("same-name-2", config, source, { "src/thing.ts": "export const x = 1;\n" })).found, []);
 });
 
-test("biome lint --suppress writes a comment that works", () => {
+test("a file made after the last sync is still checked", () => {
+  const dir = tiny("new-file", `{ ${LAYERS}, aliases: { "@/*": ["src/*", "generated/*"] } }`, `import "../infra/new";\nimport "@/infra/newer";\n`);
+  put(dir, { "src/infra/new.ts": "" });
+  assert.deepEqual(at(check(dir)), ["1", "2"]);
+});
+
+const UI = { "package.json": { name: "root", private: true, workspaces: ["packages/*"] }, "packages/ui/package.json": { name: "@acme/ui", exports: { ".": "./src/index.ts", "./parts/*": "./src/components/*.ts" } }, "packages/ui/src/index.ts": "", "packages/ui/src/components/button.ts": "", "packages/ui/src/internal/secret.ts": "" };
+test("reaching into the internals of a workspace package", () => {
+  const source = `import "@acme/ui";\nimport "@acme/ui/parts/button";\nimport "@acme/ui/src/internal/secret";\nimport "@acme/ui/internal/secret";\n`;
+  const config = `{ layers: { internal: "packages/*/src/internal/**", parts: "packages/ui/src/components/**", ui: "packages/ui/**", domain: "src/domain/**" }, rules: [{ from: "domain", allow: "ui" }] }`;
+  const r = check(tiny("internals", config, source, UI));
+  assert.deepEqual(r.found.map((d) => `${d.line} ${/layer "(\w+)"\. Import/.exec(d.message)[1]}`), ["2 parts", "3 internal", "4 internal"]);
+});
+
+test("npm packages and Node modules are never taken for project files", () => {
+  const source = `import "react";\nimport "node:fs";\nimport "lodash/get";\nimport "@scope/pkg";\nimport "infra/db";\n`;
+  const config = `{ layers: { domain: "src/domain/**", app: "src/**" } }`;
+  for (const [name, options] of [["base-url", { baseUrl: "src" }], ["star", { baseUrl: "src", paths: { "*": ["./*", "./types/*"] } }]]) {
+    const r = check(tiny(name, config, source, { "tsconfig.json": { compilerOptions: options }, "fixtures/react/package.json": { name: "react" } }));
+    assert.deepEqual(at(r), ["5"], name);
+  }
+});
+
+test("a catch-all path does not hide workspace packages", () => {
+  const r = check(tiny("star-hides", `{ layers: { ui: "packages/ui/**", domain: "src/domain/**" } }`, `import "@acme/ui";\n`, { ...UI, "tsconfig.json": { compilerOptions: { paths: { "*": ["./types/*"] } } } }));
+  assert.deepEqual(at(r), ["1"]);
+});
+
+test("biome check accepts the generated file, and formatting leaves it alone", () => {
+  const dir = tiny("format", `{ ${LAYERS}, default: "allow" }`);
+  put(dir, { "biome.json": { plugins: ["./boundaries.generated.mjs"] } });
+  biome(dir, "check", "--write");
+  assert.doesNotMatch(biome(dir, "check").out, /generated\.mjs/);
+  assert.equal(sync(dir, "--check").status, 0);
+});
+
+test("biome lint --suppress writes a comment that works", (t) => {
+  if (/2\.6\.[2-7]$/m.test(biome(".", "--version").out.trim())) return t.skip("covers plugins from 2.6.8");
   const dir = tiny("suppress", `{ ${LAYERS} }`);
   biome(dir, "lint", "--suppress", "--reason=known");
   const text = readFileSync(path.join(dir, "src/domain/a.ts"), "utf8");

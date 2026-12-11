@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 export const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const work = path.join(repo, ".work", "tests");
-export const NAME = "biome-plugin-boundaries-placeholder";
+export const NAME = "biome-plugin-boundaries";
 export const BIOME = process.env.BIOME_BIN ?? path.join(repo, "node_modules/@biomejs/biome/bin/biome");
 
 /** Copy a fixture next to a real copy of the package, the way an install lays it out. */
@@ -19,7 +19,7 @@ export function setup(fixture, name = fixture) {
   return dir;
 }
 
-export const sync = (dir, ...args) => spawnSync(process.execPath, [path.join(repo, "bin/sync.js"), "sync", ...args], { cwd: dir, encoding: "utf8" });
+export const sync = (dir, ...args) => spawnSync(process.execPath, [path.join(repo, "bin/biome-boundaries.js"), "sync", ...args], { cwd: dir, encoding: "utf8" });
 
 export function biome(dir, ...args) {
   const [cmd, pre] = BIOME.endsWith(".exe") ? [BIOME, []] : [process.execPath, [BIOME]];

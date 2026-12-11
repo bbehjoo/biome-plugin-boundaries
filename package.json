@@ -1,15 +1,14 @@
 {
-  "name": "biome-plugin-boundaries-placeholder",
-  "version": "0.0.0",
-  "private": true,
-  "description": "Import boundaries between layers for Biome. Local test build, placeholder name.",
+  "name": "biome-plugin-boundaries",
+  "version": "0.1.0",
+  "description": "Import boundaries for Biome: say which folders may import from which",
   "type": "module",
   "license": "MIT",
   "exports": {
     ".": "./src/index.js"
   },
   "bin": {
-    "biome-boundaries": "bin/sync.js"
+    "biome-boundaries": "bin/biome-boundaries.js"
   },
   "files": [
     "src",
@@ -19,7 +18,7 @@
     "test": "node --test test/*.test.js"
   },
   "peerDependencies": {
-    "@biomejs/biome": ">=2.6.2"
+    "@biomejs/biome": ">=2.6.5 <3"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
@@ -29,5 +28,18 @@
     "eslint-import-resolver-typescript": "^4.4.6",
     "eslint-plugin-boundaries": "^7.4.5",
     "typescript": "^5.9.3"
-  }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "biome",
+    "biome-plugin",
+    "boundaries",
+    "architecture",
+    "layers",
+    "imports",
+    "monorepo",
+    "linter"
+  ]
 }

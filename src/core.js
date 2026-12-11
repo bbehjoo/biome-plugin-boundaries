@@ -22,9 +22,21 @@ export function join(dir, rel) {
 
 export const dirname = (p) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
 
-/** Glob to RegExp: ** * ? {a,b} [abc]. Anchored at the project root. */
-export function globToRegExp(glob) {
-  const g = glob.replace(/^\.\//, "").replace(/\/$/, "/**");
+/** Tidy a glob and refuse the forms that would match nothing without saying so. */
+export function cleanGlob(glob, where) {
+  const bad = (why) => new Error(`boundaries: ${where}: glob "${glob}" ${why}`);
+  if (typeof glob !== "string" || !glob.trim()) throw new Error(`boundaries: ${where}: a glob must be a non-empty string`);
+  if (glob.includes("\\")) throw bad('has a backslash. Use "/" on every system');
+  if (glob.startsWith("/")) throw bad("starts with a slash. Globs start at the project folder");
+  if (glob.startsWith("!")) throw bad("starts with \"!\", which is not supported. Put a more specific layer first instead");
+  if (/(^|\/)\.\.(\/|$)/.test(glob)) throw bad('has "..". Set "root" to a folder above instead');
+  const g = glob.replace(/^(?:\.\/)+/, "").replace(/\/$/, "/**");
+  // A plain folder name means everything in it.
+  return /[*?{]/.test(g) || /\.[^/]+$/.test(g) ? g : `${g}/**`;
+}
+
+/** Glob to the source of a RegExp: ** * ? {a,b}. Brackets and parentheses are literal, because routers use them in names. */
+function globSource(g) {
   let re = "";
   let braces = 0;
   for (let i = 0; i < g.length; i++) {
@@ -45,32 +57,38 @@ export function globToRegExp(glob) {
       braces--;
       re += ")";
     } else if (c === "," && braces) re += "|";
-    else if (c === "[") {
-      const end = g.indexOf("]", i + 1);
-      if (end < 0) re += "\\[";
-      else {
-        re += `[${g.slice(i + 1, end).replace(/^!/, "^").replace(/\\/g, "\\\\")}]`;
-        i = end;
-      }
-    } else re += c.replace(/[.+^$()|\\\]}]/g, "\\$&");
+    else re += c.replace(/[.+^$()|\\[\]}]/g, "\\$&");
   }
-  if (braces) throw new Error(`boundaries: unclosed "{" in glob "${glob}"`);
-  return new RegExp(`^${re}$`);
+  if (braces) throw new Error(`boundaries: unclosed "{" in glob "${g}"`);
+  return re;
 }
 
+export const globToRegExp = (glob) => new RegExp(`^${globSource(glob)}$`);
+
 /** Regular expressions are slow in Biome's engine, so the common "folder/**" is a prefix test. */
-function compileGlob(glob) {
-  const re = globToRegExp(glob);
-  const g = glob.replace(/^\.\//, "").replace(/\/$/, "/**");
+function compileGlob(raw, where, isolate) {
+  const g = cleanGlob(raw, where);
+  const re = globToRegExp(g);
   const folder = g.endsWith("/**");
-  const prefix = folder && !/[*?{}[\]]/.test(g.slice(0, -3)) ? g.slice(0, -2) : undefined;
+  const prefix = folder && !/[*?{]/.test(g.slice(0, -3)) ? g.slice(0, -2) : undefined;
+  let instance;
+  if (isolate) {
+    // The part up to the last folder with a wildcard in it tells one isolated folder from the next.
+    const parts = g.split("/");
+    let last = -1;
+    for (let i = 0; i < parts.length - 1; i++) if (parts[i] !== "**" && /[*?{]/.test(parts[i])) last = i;
+    if (last < 0) throw new Error(`boundaries: ${where}: isolate needs a glob with one folder per part, such as "src/features/*/**", not "${raw}"`);
+    instance = new RegExp(`^(${globSource(parts.slice(0, last + 1).join("/"))})/`);
+  }
   return {
+    glob: raw,
     folder, // the file's own name and extension make no difference
     test: prefix === undefined ? (p) => re.test(p) : (p) => p.startsWith(prefix) && p.length > prefix.length,
-    depth: g.replace(/\/?\*\*.*$/, "").split("/").length,
+    instance: (file) => instance?.exec(file)?.[1],
   };
 }
 
+const SEVERITIES = ["error", "warning", "information", "hint"];
 const list = (v) => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
 
 function keys(obj, allowed, where) {
@@ -80,20 +98,19 @@ function keys(obj, allowed, where) {
 }
 
 /** Validate the config once and turn it into something quick to evaluate. Throws on mistakes. */
-export function compile(config) {
+export function compile(config, project = {}) {
   if (!config || typeof config !== "object") throw new Error("boundaries: pass a config object");
-  keys(config, ["root", "layers", "rules", "default", "severity", "typeImports", "aliases", "project", "callees", "message"], "the config");
+  keys(config, ["root", "layers", "rules", "default", "severity", "typeImports", "aliases", "callees", "message"], "the config");
   const layers = [];
   for (const [name, raw] of Object.entries(config.layers ?? {})) {
     const def = typeof raw === "string" || Array.isArray(raw) ? { files: raw } : raw;
-    keys(def, ["files", "isolate"], `layer "${name}"`);
+    const where = `layer "${name}"`;
+    if (!def || typeof def !== "object") throw new Error(`boundaries: ${where} must be a glob, a list of globs or an object`);
+    keys(def, ["files", "isolate", "allowEmpty"], where);
+    for (const k of ["isolate", "allowEmpty"]) if (def[k] !== undefined && typeof def[k] !== "boolean") throw new Error(`boundaries: ${where}: ${k} must be true or false`);
     const globs = list(def.files);
-    if (!globs.length) throw new Error(`boundaries: layer "${name}" has no globs`);
-    layers.push({
-      name,
-      isolate: def.isolate === true,
-      globs: globs.map(compileGlob),
-    });
+    if (!globs.length) throw new Error(`boundaries: ${where} has no globs`);
+    layers.push({ name, isolate: def.isolate === true, allowEmpty: def.allowEmpty === true, globs: globs.map((g) => compileGlob(g, where, def.isolate === true)) });
   }
   if (!layers.length) throw new Error("boundaries: define at least one layer");
   const names = layers.map((l) => l.name);
@@ -102,6 +119,7 @@ export function compile(config) {
       if (n !== "*" && !names.includes(n)) throw new Error(`boundaries: ${where} names unknown layer "${n}". Layers: ${names.join(", ")}`);
       return n;
     });
+  if (config.severity !== undefined && !SEVERITIES.includes(config.severity)) throw new Error(`boundaries: severity must be one of ${SEVERITIES.join(", ")}`);
   const fallback = config.default ?? "deny";
   if (fallback !== "deny" && fallback !== "allow") throw new Error(`boundaries: default must be "allow" or "deny"`);
   const typeImports = config.typeImports ?? "check";
@@ -118,7 +136,6 @@ export function compile(config) {
       message: r.message,
     };
   });
-  const project = config.project ?? {};
   const scopes = (project.scopes ?? []).map((s) => ({ ...s, paths: Object.entries(s.paths ?? {}).map(splitStar) }));
   // Nearest scope first.
   scopes.sort((a, b) => b.dir.length - a.dir.length);
@@ -132,9 +149,8 @@ export function compile(config) {
     callees: config.callees ?? ["require"],
     aliases: Object.entries(config.aliases ?? {}).map(splitStar),
     scopes,
-    packages: project.packages ?? {},
-    files: project.files ? new Set(project.files) : undefined,
-    synced: config.project !== undefined,
+    packages: Object.fromEntries(Object.entries(project.packages ?? {}).map(([name, p]) => [name, { dir: p.dir, exports: Object.entries(p.exports ?? {}).map(splitStar) }])),
+    files: new Set(project.files),
     layerCache: new Map(),
     pathCache: new Map(),
   };
@@ -149,7 +165,7 @@ function find(c, files, one) {
   for (const layer of c.layers) {
     for (const g of layer.globs) {
       for (const file of g.folder ? one : files) {
-        if (g.test(file)) return { name: layer.name, isolate: layer.isolate, instance: file.split("/").slice(0, g.depth).join("/") };
+        if (g.test(file)) return { name: layer.name, isolate: layer.isolate, instance: g.instance(file) };
       }
     }
   }
@@ -181,57 +197,58 @@ function matchAlias(entries, spec) {
   }
   if (!best) return undefined;
   const mid = best.star ? spec.slice(best.prefix.length, spec.length - best.suffix.length) : "";
-  return best.targets.map((t) => t.replace("*", () => mid));
-}
-
-/** Root-relative paths a specifier may point to, or undefined for something outside the project. */
-export function targets(c, fromFile, spec) {
-  if (spec.startsWith("./") || spec.startsWith("../") || spec === "." || spec === "..") {
-    const p = join(dirname(fromFile), spec);
-    return p === undefined ? undefined : [p];
-  }
-  const inline = matchAlias(c.aliases, spec);
-  if (inline) return inline.map((t) => join("", t)).filter((t) => t !== undefined);
-  const scope = c.scopes.find((s) => s.dir === "" || fromFile.startsWith(`${s.dir}/`));
-  if (scope) {
-    const hit = matchAlias(scope.paths, spec);
-    if (hit) return hit.map((t) => join("", t)).filter((t) => t !== undefined);
-  }
-  const parts = spec.split("/");
-  const name = spec[0] === "@" ? parts.slice(0, 2).join("/") : parts[0];
-  const pkg = Object.hasOwn(c.packages, name) ? c.packages[name] : undefined;
-  if (pkg) {
-    const sub = spec.slice(name.length + 1);
-    const key = sub ? `./${sub}` : ".";
-    if (pkg.exports && Object.hasOwn(pkg.exports, key)) return [pkg.exports[key]];
-    return sub ? [`${pkg.dir}/${sub}`, `${pkg.dir}/src/${sub}`] : [`${pkg.dir}/src/index`, `${pkg.dir}/index`];
-  }
-  if (scope?.baseUrl !== undefined) {
-    const p = join(scope.baseUrl, spec);
-    return p === undefined ? undefined : [p];
-  }
-  return undefined;
+  return { key: best.key, paths: best.targets.map((t) => t.replace("*", () => mid)) };
 }
 
 /**
- * The layer of an import: at most one entry per place an alias points to. With a file list the answer is one exact
- * file. Without one, "../a" may be a.ts or a/index.ts. If those fall in different layers, the layer listed first in
- * the config wins, as it does for files, so put the specific globs ("**\/*.repo.ts", "features/*\/index.ts") first.
+ * Where a specifier may point, in the order to try. `sure` is false when the same text could also be an npm package,
+ * so that only a file that really exists counts.
+ */
+export function targets(c, fromFile, spec) {
+  const at = (p) => join("", p);
+  const known = (paths) => paths.map(at).filter((p) => p !== undefined);
+  if (/^\.\.?(?:\/|$)/.test(spec)) {
+    const p = join(dirname(fromFile), spec);
+    return p === undefined ? [] : [{ paths: [p], sure: true }];
+  }
+  const out = [];
+  const inline = matchAlias(c.aliases, spec);
+  if (inline) out.push({ paths: known(inline.paths), sure: true });
+  const scope = c.scopes.find((s) => s.dir === "" || fromFile.startsWith(`${s.dir}/`));
+  const hit = scope && matchAlias(scope.paths, spec);
+  if (hit) out.push({ paths: known(hit.paths), sure: hit.key !== "*" });
+  const parts = spec.split("/");
+  const name = spec[0] === "@" ? parts.slice(0, 2).join("/") : parts[0];
+  if (Object.hasOwn(c.packages, name)) {
+    const pkg = c.packages[name];
+    const sub = spec.slice(name.length + 1);
+    const exported = matchAlias(pkg.exports, sub ? `./${sub}` : ".");
+    if (exported) out.push({ paths: known(exported.paths), sure: true });
+    else out.push({ paths: sub ? [`${pkg.dir}/${sub}`, `${pkg.dir}/src/${sub}`] : [`${pkg.dir}/src/index`, `${pkg.dir}/index`], sure: true });
+  }
+  if (scope?.baseUrl !== undefined) {
+    const p = join(scope.baseUrl, spec);
+    if (p !== undefined) out.push({ paths: [p], sure: false });
+  }
+  return out;
+}
+
+/**
+ * The layers an import may reach. One, when the file is in the list that sync wrote. Otherwise, for a file made since
+ * or one git ignores, every place it could be, so that a forbidden one is not missed.
  */
 export function resolveLayers(c, fromFile, spec) {
   const bare = spec.replace(/(?!^)[?#].*$/, ""); // "./a.svg?url", but keep "#internal"
-  const paths = targets(c, fromFile, bare);
-  if (!paths) return [];
-  if (c.files) {
+  const places = targets(c, fromFile, bare);
+  for (const { paths } of places) {
     for (const p of paths) {
       for (const file of candidates(p)) {
-        if (!c.files.has(file)) continue;
-        const layer = layerOf(c, file);
-        return layer ? [layer] : [];
+        if (c.files.has(file)) return [layerOf(c, file)].filter(Boolean);
       }
     }
   }
-  return paths.map((p) => firstLayer(c, p)).filter(Boolean);
+  const guess = places.find((place) => place.sure);
+  return guess ? guess.paths.map((p) => firstLayer(c, p)).filter(Boolean) : [];
 }
 
 function firstLayer(c, path) {
@@ -264,14 +281,15 @@ export function check(c, file, spec, kind) {
   if (kind === "type" && c.typeImports === "ignore") return undefined;
   const from = layerOf(c, file);
   if (!from) return undefined;
-  const hits = resolveLayers(c, file, spec);
-  if (!hits.length) return undefined;
   let first;
-  for (const layer of hits) {
+  for (const layer of resolveLayers(c, file, spec)) {
     const v = verdict(c, from, layer, kind);
-    if (!v) return undefined; // an alias with several targets: silent if any of them is allowed
-    first ??= { v, layer };
+    if (v) {
+      first = { v, layer };
+      break;
+    }
   }
+  if (!first) return undefined;
   const { v, layer } = first;
   const name = (l) => (l.isolate ? `"${l.name}" (${l.instance})` : `"${l.name}"`);
   const custom = v.rule?.message ?? c.message;
@@ -281,16 +299,17 @@ export function check(c, file, spec, kind) {
 
 /**
  * A message when an import is plainly an alias but no alias matches, because passing it silently would look like a
- * clean result. "@/x" and "~/x" can never be npm packages. "#x" may point to one, so it only counts before a sync.
+ * clean result. "@/x" and "~/x" can never be npm packages.
  */
 export function unseen(c, file, spec) {
-  if (!/^[@~]\//.test(spec) && !(spec[0] === "#" && !c.synced)) return undefined;
-  if (!layerOf(c, file) || targets(c, file, spec)) return undefined;
-  return `Boundaries cannot tell where "${spec}" points. Add it to "aliases" or run "npx biome-boundaries sync".`;
+  if (!/^[@~]\//.test(spec) || !layerOf(c, file) || targets(c, file, spec).length) return undefined;
+  return `Boundaries cannot tell where "${spec}" points, so it was not checked. Add it to "aliases" in the config, then run "npx biome-boundaries sync".`;
 }
 
 /** Root-relative path, or undefined when the file is outside the root. */
 export function relativeTo(root, abs) {
   const p = slash(abs);
-  return p.startsWith(`${root}/`) ? p.slice(root.length + 1) : undefined;
+  if (p.startsWith(`${root}/`)) return p.slice(root.length + 1);
+  // Windows paths can arrive in another case than the one the plugin was loaded with.
+  return root[1] === ":" && p.toLowerCase().startsWith(`${root.toLowerCase()}/`) ? p.slice(root.length + 1) : undefined;
 }

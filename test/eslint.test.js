@@ -6,7 +6,7 @@ import { test } from "node:test";
 import parser from "@typescript-eslint/parser";
 import { ESLint } from "eslint";
 import boundaries from "eslint-plugin-boundaries";
-import { scan } from "../bin/sync.js";
+import { scan } from "../src/scan.js";
 import { check, setup, sync } from "./helpers.js";
 
 // Version 7 matches single files ("features/*/index.ts") by category, so every layer is a category here and only

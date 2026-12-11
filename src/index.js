@@ -1,9 +1,10 @@
 import { ast, defineRule, registerDiagnostic } from "@biomejs/runtime/plugin";
-import { check, compile, join, relativeTo, slash, unseen } from "./core.js";
+import { check, compile, relativeTo, slash, unseen } from "./core.js";
+import { findRoot } from "./root.js";
 
 /**
  * Biome gives a plugin no way to ask where it or the project lives. The only trace is the path in an error stack,
- * so the project root is read from the stack frame of the file that called boundaries(). This is a workaround.
+ * so the folder of the generated file, which is the outermost frame, is read from there. This is a workaround.
  */
 function callerDir() {
   let last;
@@ -12,17 +13,6 @@ function callerDir() {
     if (m && /[\\/]/.test(m[1])) last = slash(m[1]);
   }
   return last?.slice(0, last.lastIndexOf("/"));
-}
-
-function findRoot(option) {
-  const given = option === undefined ? undefined : slash(option);
-  if (given && /^(?:[A-Z]:)?\//.test(given)) return given.replace(/\/$/, "");
-  const dir = callerDir();
-  if (!dir) throw new Error('boundaries: this Biome version does not reveal the config file path. Set an absolute "root".');
-  if (!given) return dir;
-  const unix = dir.startsWith("/");
-  const p = join(dir, given);
-  return unix ? `/${p}` : p;
 }
 
 /** The text inside a plain string or template literal, or undefined for anything computed. */
@@ -68,10 +58,10 @@ function read(node, callees) {
   }
 }
 
-/** Build the Biome rule. Export the result from the file listed in biome.json "plugins". */
-export function boundaries(config) {
-  const compiled = compile(config);
-  const root = findRoot(config.root);
+/** Build the Biome rule. Called by the file that "biome-boundaries sync" writes. */
+export function boundaries(config, project) {
+  const compiled = compile(config, project);
+  const root = findRoot(callerDir(), config.root);
   const kinds = ["JS_MODULE_SOURCE", "JS_IMPORT_CALL_EXPRESSION", "TS_IMPORT_TYPE"];
   if (compiled.callees.length) kinds.push("JS_CALL_EXPRESSION");
   let lastPath; // a file's imports come one after another
@@ -89,7 +79,7 @@ export function boundaries(config) {
       const message = check(compiled, file, found[1], found[2]);
       if (message) return registerDiagnostic(found[0], compiled.severity, message);
       const gap = unseen(compiled, file, found[1]);
-      if (gap) registerDiagnostic(found[0], "warning", gap);
+      if (gap) registerDiagnostic(found[0], compiled.severity, gap);
     },
   });
 }

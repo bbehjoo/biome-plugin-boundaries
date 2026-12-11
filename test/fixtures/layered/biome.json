@@ -1,5 +1,5 @@
 {
-  "plugins": ["./boundaries.js"],
+  "plugins": ["./boundaries.generated.mjs"],
   "linter": { "rules": { "preset": "none" } },
   "formatter": { "enabled": false },
   "assist": { "enabled": false }

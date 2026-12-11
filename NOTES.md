@@ -20,9 +20,13 @@ Importing other files is what makes this usable, and Biome's docs do not mention
 
 ## Design
 
-The user's own `boundaries.js` is the plugin file. It imports the package and passes the config, so the rules need no
-generated file and cannot go stale. Only tsconfig paths, package.json `imports` and workspace names have to be
-generated, because they live in JSON.
+`boundaries.config.mjs` holds the rules. `biome-boundaries sync` checks it and writes `boundaries.generated.mjs`, which Biome loads: it imports
+the config and this package and carries the file list, tsconfig paths, package.json `imports` and workspace packages.
+
+The first version had no file list by default and let the user's own file be the plugin. A review on 2026-12-10 found that several ordinary setups
+then checked nothing and still passed: a typo in a folder, a relative `root` on Linux, the inside of a workspace package. So `sync` became a
+required step that refuses a config with a layer that matches nothing, and Biome fails when its output is missing. Biome ignores conditions in
+`exports`, so one entry for Node and another for Biome was not possible.
 
 Rejected:
 - **Plugin inside the package that finds a config file.** It cannot read files or learn where the project is.

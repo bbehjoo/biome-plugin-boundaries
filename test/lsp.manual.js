@@ -6,12 +6,14 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { biome, BIOME, setup } from "./helpers.js";
+import { biome, BIOME, setup, sync } from "./helpers.js";
 
 const dir = setup("tiny", "lsp");
-const config = (rules) => `import { boundaries } from "biome-plugin-boundaries-placeholder";
-export const boundary = boundaries({ layers: { domain: "src/domain/**", infra: "src/infra/**" }, rules: [${rules}] });\n`;
-writeFileSync(path.join(dir, "boundaries.js"), config(""));
+const configure = (rules) => {
+  writeFileSync(path.join(dir, "boundaries.config.mjs"), `export default { layers: { domain: "src/domain/**", infra: "src/infra/**" }, rules: [${rules}] };\n`);
+  assert.equal(sync(dir).status, 0);
+};
+configure("");
 // The real executable, not its Node wrapper: killing the wrapper would leave the executable running.
 const exe = BIOME.endsWith(".exe") ? BIOME : createRequire(BIOME).resolve(`@biomejs/cli-${process.platform}-${process.arch}/biome${process.platform === "win32" ? ".exe" : ""}`);
 const child = spawn(exe, ["lsp-proxy"], { cwd: dir, stdio: ["pipe", "pipe", "inherit"] });
@@ -66,11 +68,11 @@ try {
   console.log("unsaved edit:", changed);
   assert.equal(changed.length, 2);
 
-  writeFileSync(path.join(dir, "boundaries.js"), config(`{ from: "domain", allow: "infra" }`));
-  send({ method: "workspace/didChangeWatchedFiles", params: { changes: [{ uri: pathToFileURL(path.join(dir, "boundaries.js")).href, type: 2 }] } });
+  configure(`{ from: "domain", allow: "infra" }`);
+  send({ method: "workspace/didChangeWatchedFiles", params: { changes: [{ uri: pathToFileURL(path.join(dir, "boundaries.config.mjs")).href, type: 2 }] } });
   await wait(1500);
   send({ method: "textDocument/didChange", params: { textDocument: { uri, version: 3 }, contentChanges: [{ text: `${text}\n` }] } });
-  console.log("after allowing it in boundaries.js:", await latest(uri));
+  console.log("after allowing it in the config:", await latest(uri));
 
   writeFileSync(path.join(dir, "biome.json"), `${readFileSync(path.join(dir, "biome.json"), "utf8")}\n`);
   send({ method: "workspace/didChangeWatchedFiles", params: { changes: [{ uri: pathToFileURL(path.join(dir, "biome.json")).href, type: 2 }] } });

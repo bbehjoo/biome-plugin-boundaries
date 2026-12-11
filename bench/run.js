@@ -38,14 +38,14 @@ for (const [li, layer] of layers.entries()) {
 put("package.json", `{ "name": "bench", "private": true, "type": "module" }`);
 put("tsconfig.json", `{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }`);
 for (const f of ["package.json", "src"]) cpSync(path.join(repo, f), path.join(dir, "node_modules", NAME, f), { recursive: true });
-const config = (extra) => `import { boundaries } from "${NAME}";
-import project from "./boundaries.project.js";
-export const boundary = boundaries({ project, ${extra}
+put("boundaries.config.mjs", `export default {
   layers: { shared: "src/shared/**", domain: "src/domain/**", infra: "src/infra/**", app: "src/app/**", features: "src/features/**" },
   rules: [{ from: "domain", allow: "shared" }, { from: "infra", allow: ["shared", "domain"] }, { from: "app", allow: ["shared", "domain", "infra"] }, { from: "features", allow: "*" }],
-});\n`;
-put("boundaries.js", config(""));
-put("boundaries.nocalls.js", config("callees: [],"));
+};\n`);
+const started = performance.now();
+const synced = sync(dir);
+if (synced.status) throw new Error(synced.stderr);
+console.log(`sync took ${(performance.now() - started).toFixed(0)} ms`);
 put("empty.js", `import { ast, defineRule } from "@biomejs/runtime/plugin";\nexport const empty = defineRule({ query: ast("JS_DEBUGGER_STATEMENT"), run() {} });\n`);
 
 const time = (args) => {
@@ -63,14 +63,11 @@ const time = (args) => {
 console.log(`${per * layers.length} files, ${imports} imports, ${RUNS} runs each, ${process.env.BIOME_BIN ?? "Biome from node_modules"}`);
 for (const preset of ["none", "recommended"]) {
   let base;
-  for (const [label, plugin, flags] of [
-    ["no plugin", undefined, []],
-    ["empty plugin", "./empty.js", []],
-    ["boundaries", "./boundaries.js", []],
-    ["boundaries, callees: []", "./boundaries.nocalls.js", []],
-    ["boundaries, file list", "./boundaries.js", ["--files"]],
+  for (const [label, plugin] of [
+    ["no plugin", undefined],
+    ["empty plugin", "./empty.js"],
+    ["boundaries", "./boundaries.generated.mjs"],
   ]) {
-    sync(dir, ...flags);
     put("biome.json", JSON.stringify({ plugins: plugin ? [plugin] : [], files: { includes: ["src/**"] }, linter: { rules: { preset } } }));
     const r = time(["lint", "--max-diagnostics=none", "--reporter=github"]);
     base ??= r.median;

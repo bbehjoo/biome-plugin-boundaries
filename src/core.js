@@ -58,6 +58,19 @@ export function globToRegExp(glob) {
   return new RegExp(`^${re}$`);
 }
 
+/** Regular expressions are slow in Biome's engine, so the common "folder/**" is a prefix test. */
+function compileGlob(glob) {
+  const re = globToRegExp(glob);
+  const g = glob.replace(/^\.\//, "").replace(/\/$/, "/**");
+  const folder = g.endsWith("/**");
+  const prefix = folder && !/[*?{}[\]]/.test(g.slice(0, -3)) ? g.slice(0, -2) : undefined;
+  return {
+    folder, // the file's own name and extension make no difference
+    test: prefix === undefined ? (p) => re.test(p) : (p) => p.startsWith(prefix) && p.length > prefix.length,
+    depth: g.replace(/\/?\*\*.*$/, "").split("/").length,
+  };
+}
+
 const list = (v) => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
 
 function keys(obj, allowed, where) {
@@ -79,7 +92,7 @@ export function compile(config) {
     layers.push({
       name,
       isolate: def.isolate === true,
-      globs: globs.map((g) => ({ re: globToRegExp(g), depth: g.replace(/^\.\//, "").replace(/\/?\*\*.*$/, "").split("/").length })),
+      globs: globs.map(compileGlob),
     });
   }
   if (!layers.length) throw new Error("boundaries: define at least one layer");
@@ -121,7 +134,9 @@ export function compile(config) {
     scopes,
     packages: project.packages ?? {},
     files: project.files ? new Set(project.files) : undefined,
+    synced: config.project !== undefined,
     layerCache: new Map(),
+    pathCache: new Map(),
   };
 }
 
@@ -130,20 +145,20 @@ function splitStar([key, targets]) {
   return { key, star: star >= 0, prefix: star < 0 ? key : key.slice(0, star), suffix: star < 0 ? "" : key.slice(star + 1), targets: list(targets) };
 }
 
-/** The layer of a root-relative file, or undefined. First matching layer wins. */
-export function layerOf(c, file) {
-  if (c.layerCache.has(file)) return c.layerCache.get(file);
-  let found;
-  outer: for (const [index, layer] of c.layers.entries()) {
+function find(c, files, one) {
+  for (const layer of c.layers) {
     for (const g of layer.globs) {
-      if (g.re.test(file)) {
-        found = { index, name: layer.name, isolate: layer.isolate, instance: file.split("/").slice(0, g.depth).join("/") };
-        break outer;
+      for (const file of g.folder ? one : files) {
+        if (g.test(file)) return { name: layer.name, isolate: layer.isolate, instance: file.split("/").slice(0, g.depth).join("/") };
       }
     }
   }
-  c.layerCache.set(file, found);
-  return found;
+}
+
+/** The layer of a root-relative file, or undefined. First matching layer wins. */
+export function layerOf(c, file) {
+  if (!c.layerCache.has(file)) c.layerCache.set(file, find(c, [file], [file]));
+  return c.layerCache.get(file);
 }
 
 /** Every file a path could mean, in the order TypeScript tries them. */
@@ -220,12 +235,8 @@ export function resolveLayers(c, fromFile, spec) {
 }
 
 function firstLayer(c, path) {
-  let best;
-  for (const file of candidates(path)) {
-    const layer = layerOf(c, file);
-    if (layer && (!best || layer.index < best.index)) best = layer;
-  }
-  return best;
+  if (!c.pathCache.has(path)) c.pathCache.set(path, find(c, candidates(path), [`${path}.ts`, `${path}/index.ts`]));
+  return c.pathCache.get(path);
 }
 
 /** Undefined when the import is allowed, otherwise the rule that forbids it. Later rules win. */
@@ -266,6 +277,16 @@ export function check(c, file, spec, kind) {
   const custom = v.rule?.message ?? c.message;
   const what = `Layer ${name(from)} may not import ${kind === "type" ? "types from " : ""}layer ${name(layer)}.`;
   return `${what} Import: "${spec}".${custom ? ` ${custom}` : ""}`;
+}
+
+/**
+ * A message when an import is plainly an alias but no alias matches, because passing it silently would look like a
+ * clean result. "@/x" and "~/x" can never be npm packages. "#x" may point to one, so it only counts before a sync.
+ */
+export function unseen(c, file, spec) {
+  if (!/^[@~]\//.test(spec) && !(spec[0] === "#" && !c.synced)) return undefined;
+  if (!layerOf(c, file) || targets(c, file, spec)) return undefined;
+  return `Boundaries cannot tell where "${spec}" points. Add it to "aliases" or run "npx biome-boundaries sync".`;
 }
 
 /** Root-relative path, or undefined when the file is outside the root. */

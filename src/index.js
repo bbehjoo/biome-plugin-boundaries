@@ -1,5 +1,5 @@
 import { ast, defineRule, registerDiagnostic } from "@biomejs/runtime/plugin";
-import { check, compile, join, relativeTo, slash } from "./core.js";
+import { check, compile, join, relativeTo, slash, unseen } from "./core.js";
 
 /**
  * Biome gives a plugin no way to ask where it or the project lives. The only trace is the path in an error stack,
@@ -25,7 +25,12 @@ function findRoot(option) {
   return unix ? `/${p}` : p;
 }
 
-const unquote = (s) => (s && /^(["'`])[\s\S]*\1$/.test(s) && !(s[0] === "`" && s.includes("${")) ? s.slice(1, -1) : undefined);
+/** The text inside a plain string or template literal, or undefined for anything computed. */
+function unquote(s) {
+  const q = s?.[0];
+  if ((q !== '"' && q !== "'" && q !== "`") || s.at(-1) !== q || (q === "`" && s.includes("${"))) return undefined;
+  return s.slice(1, -1);
+}
 
 /** True when every named specifier is marked `type`: import { type A, type B } from "x". */
 function allInlineTypes(specifiers) {
@@ -69,15 +74,22 @@ export function boundaries(config) {
   const root = findRoot(config.root);
   const kinds = ["JS_MODULE_SOURCE", "JS_IMPORT_CALL_EXPRESSION", "TS_IMPORT_TYPE"];
   if (compiled.callees.length) kinds.push("JS_CALL_EXPRESSION");
+  let lastPath; // a file's imports come one after another
+  let file;
   return defineRule({
     query: ast(...kinds),
     run(node, ctx) {
       const found = read(node, compiled.callees);
       if (!found || found[1] === undefined) return;
-      const file = relativeTo(root, ctx.filePath);
+      if (ctx.filePath !== lastPath) {
+        lastPath = ctx.filePath;
+        file = relativeTo(root, lastPath);
+      }
       if (file === undefined) return;
       const message = check(compiled, file, found[1], found[2]);
-      if (message) registerDiagnostic(found[0], compiled.severity, message);
+      if (message) return registerDiagnostic(found[0], compiled.severity, message);
+      const gap = unseen(compiled, file, found[1]);
+      if (gap) registerDiagnostic(found[0], "warning", gap);
     },
   });
 }

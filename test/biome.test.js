@@ -71,9 +71,11 @@ test("aliases can be written by hand, without the generated file", () => {
   assert.deepEqual(at(check(dir)), ["1"]);
 });
 
-test("an alias that is not configured goes unseen", () => {
+test("an alias that is not configured gives a warning", () => {
   const dir = tiny("alias-missing", `{ ${LAYERS} }`, `import { db } from "@/infra/db";\nexport default db;\n`);
-  assert.deepEqual(check(dir).found, []);
+  const r = check(dir);
+  assert.deepEqual(r.found.map((d) => [d.level, d.message]), [["warning", 'Boundaries cannot tell where "@/infra/db" points. Add it to "aliases" or run "npx biome-boundaries sync".']]);
+  assert.equal(r.status, 0);
 });
 
 test("config mistakes fail the run and say why", () => {

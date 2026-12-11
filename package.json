@@ -41,5 +41,12 @@
     "imports",
     "monorepo",
     "linter"
-  ]
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bbehjoo/biome-plugin-boundaries.git"
+  },
+  "homepage": "https://github.com/bbehjoo/biome-plugin-boundaries#readme",
+  "bugs": "https://github.com/bbehjoo/biome-plugin-boundaries/issues",
+  "author": "Behrang Behjoo"
 }

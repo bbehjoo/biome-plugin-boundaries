@@ -75,8 +75,9 @@ function compileGlob(raw, where, isolate) {
   if (isolate) {
     // The part up to the last folder with a wildcard in it tells one isolated folder from the next.
     const parts = g.split("/");
-    let last = -1;
-    for (let i = 0; i < parts.length - 1; i++) if (parts[i] !== "**" && /[*?{]/.test(parts[i])) last = i;
+    const lastWith = (re) => parts.slice(0, -1).findLastIndex((p) => p !== "**" && re.test(p));
+    // Braces usually name kinds of folder inside each part, so they count only when there is no other wildcard.
+    const last = lastWith(/[*?]/) >= 0 ? lastWith(/[*?]/) : lastWith(/\{/);
     if (last < 0) throw new Error(`boundaries: ${where}: isolate needs a glob with one folder per part, such as "src/features/*/**", not "${raw}"`);
     instance = new RegExp(`^(${globSource(parts.slice(0, last + 1).join("/"))})/`);
   }
@@ -100,7 +101,7 @@ function keys(obj, allowed, where) {
 /** Validate the config once and turn it into something quick to evaluate. Throws on mistakes. */
 export function compile(config, project = {}) {
   if (!config || typeof config !== "object") throw new Error("boundaries: pass a config object");
-  keys(config, ["root", "layers", "rules", "default", "severity", "typeImports", "aliases", "callees", "message"], "the config");
+  keys(config, ["root", "layers", "rules", "default", "severity", "typeImports", "aliases", "external", "callees", "message"], "the config");
   const layers = [];
   for (const [name, raw] of Object.entries(config.layers ?? {})) {
     const def = typeof raw === "string" || Array.isArray(raw) ? { files: raw } : raw;
@@ -149,10 +150,15 @@ export function compile(config, project = {}) {
     callees: config.callees ?? ["require"],
     aliases: Object.entries(config.aliases ?? {}).map(splitStar),
     scopes,
+    // Nearest package.json first, as Node does for "#" imports.
+    imports: (project.imports ?? []).map((s) => ({ dir: s.dir, entries: Object.entries(s.imports).map(splitStar) })).sort((a, b) => b.dir.length - a.dir.length),
+    dependencies: new Set(project.dependencies),
+    external: list(config.external).map((g) => globToRegExp(g)),
     packages: Object.fromEntries(Object.entries(project.packages ?? {}).map(([name, p]) => [name, { dir: p.dir, exports: Object.entries(p.exports ?? {}).map(splitStar) }])),
     files: new Set(project.files),
     layerCache: new Map(),
     pathCache: new Map(),
+    aliveCache: new Map(),
   };
 }
 
@@ -197,7 +203,7 @@ function matchAlias(entries, spec) {
   }
   if (!best) return undefined;
   const mid = best.star ? spec.slice(best.prefix.length, spec.length - best.suffix.length) : "";
-  return { key: best.key, paths: best.targets.map((t) => t.replace("*", () => mid)) };
+  return { key: best.key, entry: best, paths: best.targets.map((t) => t.replace("*", () => mid)) };
 }
 
 /**
@@ -213,10 +219,13 @@ export function targets(c, fromFile, spec) {
   }
   const out = [];
   const inline = matchAlias(c.aliases, spec);
-  if (inline) out.push({ paths: known(inline.paths), sure: true });
-  const scope = c.scopes.find((s) => s.dir === "" || fromFile.startsWith(`${s.dir}/`));
+  if (inline) out.push({ paths: known(inline.paths), sure: true, alias: inline });
+  const around = (s) => s.dir === "" || fromFile.startsWith(`${s.dir}/`);
+  const scope = c.scopes.find(around);
   const hit = scope && matchAlias(scope.paths, spec);
-  if (hit) out.push({ paths: known(hit.paths), sure: hit.key !== "*" });
+  if (hit) out.push({ paths: known(hit.paths), sure: hit.key !== "*", alias: hit });
+  const own = spec[0] === "#" && matchAlias(c.imports.find(around)?.entries ?? [], spec);
+  if (own) out.push({ paths: known(own.paths), sure: true, alias: own });
   const parts = spec.split("/");
   const name = spec[0] === "@" ? parts.slice(0, 2).join("/") : parts[0];
   if (Object.hasOwn(c.packages, name)) {
@@ -233,12 +242,39 @@ export function targets(c, fromFile, spec) {
   return out;
 }
 
+/** True when some file of the project lies where the alias points, so that a miss is a file git ignores and not a typo. */
+function alive(c, alias) {
+  if (!c.aliveCache.has(alias.entry)) {
+    const starts = alias.entry.targets.map((t) => join("", t.split("*")[0].replace(/[^/]*$/, "")));
+    c.aliveCache.set(alias.entry, starts.some((start) => start !== undefined && (start === "" || [...c.files].some((f) => f.startsWith(`${start}/`)))));
+  }
+  return c.aliveCache.get(alias.entry);
+}
+
+// Node's own modules, which may be imported without "node:".
+const BUILTIN = new Set(
+  "assert async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns domain events fs http http2 https inspector module net os path perf_hooks process punycode querystring readline repl stream string_decoder sys timers tls trace_events tty url util v8 vm wasi worker_threads zlib".split(" "),
+);
+
+/** Known to be somebody else's: a declared dependency, a module of the runtime, a URL, or listed as external. */
+function isExternal(c, spec) {
+  const parts = spec.split("/");
+  const name = spec[0] === "@" ? parts.slice(0, 2).join("/") : parts[0];
+  return /^[a-z][a-z0-9+.-]*:/i.test(spec) || spec[0] === "/" || BUILTIN.has(parts[0]) || c.dependencies.has(name) || c.external.some((re) => re.test(spec));
+}
+
 /**
  * The layers an import may reach. One, when the file is in the list that sync wrote. Otherwise, for a file made since
  * or one git ignores, every place it could be, so that a forbidden one is not missed.
  */
 export function resolveLayers(c, fromFile, spec) {
-  const bare = spec.replace(/(?!^)[?#].*$/, ""); // "./a.svg?url", but keep "#internal"
+  return trace(c, fromFile, spec) ?? [];
+}
+
+/** The same, or undefined when nothing tells where the import leads. */
+function trace(c, fromFile, spec) {
+  // "./a.svg?url" and "css-loader!./a.css", but keep "#internal".
+  const bare = spec.slice(spec.lastIndexOf("!") + 1).replace(/(?!^)[?#].*$/, "");
   const places = targets(c, fromFile, bare);
   for (const { paths } of places) {
     for (const p of paths) {
@@ -248,7 +284,9 @@ export function resolveLayers(c, fromFile, spec) {
     }
   }
   const guess = places.find((place) => place.sure);
-  return guess ? guess.paths.map((p) => firstLayer(c, p)).filter(Boolean) : [];
+  const layers = guess ? guess.paths.map((p) => firstLayer(c, p)).filter(Boolean) : [];
+  if (layers.length || /^\.\.?(?:\/|$)/.test(bare) || (guess?.alias && alive(c, guess.alias)) || isExternal(c, bare)) return layers;
+  return undefined;
 }
 
 function firstLayer(c, path) {
@@ -298,12 +336,12 @@ export function check(c, file, spec, kind) {
 }
 
 /**
- * A message when an import is plainly an alias but no alias matches, because passing it silently would look like a
- * clean result. "@/x" and "~/x" can never be npm packages.
+ * A message when nothing tells where an import leads: no file, no layer and no declared dependency. Passing it in
+ * silence would look like a clean result.
  */
 export function unseen(c, file, spec) {
-  if (!/^[@~]\//.test(spec) || !layerOf(c, file) || targets(c, file, spec).length) return undefined;
-  return `Boundaries cannot tell where "${spec}" points, so it was not checked. Add it to "aliases" in the config, then run "npx biome-boundaries sync".`;
+  if (!layerOf(c, file) || trace(c, file, spec)) return undefined;
+  return `Boundaries cannot tell where "${spec}" leads, so it was not checked. If it is part of this project, add it to "aliases" in the config. If not, add it to "external", or to the dependencies in package.json. Then run "npx biome-boundaries sync".`;
 }
 
 /** Root-relative path, or undefined when the file is outside the root. */

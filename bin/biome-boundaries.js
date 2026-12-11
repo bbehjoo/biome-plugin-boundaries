@@ -42,7 +42,7 @@ async function load(file) {
 }
 
 /** Stop on a layer that can never apply: usually a typo, and it would look like a clean result. */
-function count(compiled, files) {
+function count(compiled, config, files) {
   const counts = new Map(compiled.layers.map((l) => [l.name, 0]));
   let none = 0;
   for (const f of files) {
@@ -57,8 +57,19 @@ function count(compiled, files) {
     for (const g of dead) problems.push(`Layer "${layer.name}": no file matches "${g.glob}".`);
     if (!dead.length && !counts.get(layer.name)) problems.push(`Layer "${layer.name}": every file it matches already belongs to a layer above it.`);
   }
+  for (const [key, targets] of Object.entries(config.aliases ?? {})) {
+    const starts = [targets].flat().map((t) => String(t).replace(/^\.\//, "").split("*")[0]);
+    if (!starts.some((start) => files.some((f) => f.startsWith(start)))) problems.push(`Alias "${key}": no file lies under "${[targets].flat().join('", "')}".`);
+  }
   if (problems.length) throw new Problem(`${problems.join("\n")}\nFix the config, or set allowEmpty: true on a layer that has no files yet.`);
-  return { counts, none };
+  const notes = [];
+  for (const layer of compiled.layers) {
+    for (const { glob } of layer.globs.filter((g) => /\/\*$/.test(g.glob))) {
+      const below = files.filter((f) => f.startsWith(glob.slice(0, -1)) && !layerOf(compiled, f)).length;
+      if (below) notes.push(`note: "${glob}" does not reach ${below} file${below > 1 ? "s" : ""} in folders below it, which are in no layer. Use "${glob}*" to include them.`);
+    }
+  }
+  return { counts, none, notes };
 }
 
 async function main(argv) {
@@ -73,7 +84,7 @@ async function main(argv) {
 
   const data = scan(root, { warn: (m) => console.error(`warning: ${m}`) });
   compiled = compile(config, data);
-  const { counts, none } = count(compiled, data.files.filter((f) => !f.endsWith(".json")));
+  const { counts, none, notes } = count(compiled, config, data.files.filter((f) => !f.endsWith(".json")));
 
   const text = `${HEADER}
 // Run it again when files, tsconfig paths or workspace packages change.
@@ -93,6 +104,7 @@ export const boundary = boundaries(config, ${JSON.stringify(data, null, 1)});
     throw new Problem(`${OUT} is ${old === undefined ? "missing" : "out of date"}. Run: npx biome-boundaries sync`);
   }
   if (old !== text) writeFileSync(out, text);
+  for (const n of notes) console.error(n);
   console.log(`${OUT} ${old === text ? "is up to date" : "written"}. ${[...counts].map(([name, n]) => `${name}: ${n}`).join(", ")}. In no layer, so not checked: ${none}.`);
 }
 

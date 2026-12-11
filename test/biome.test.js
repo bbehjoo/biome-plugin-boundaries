@@ -97,7 +97,7 @@ test("aliases can be written by hand, and an unknown one fails the run", () => {
   assert.deepEqual(at(check(tiny("alias", `{ ${LAYERS}, aliases: { "@/*": "src/*" } }`, source))), ["1"]);
   const r = check(tiny("alias-missing", `{ ${LAYERS} }`, source));
   assert.equal(r.status, 1);
-  assert.match(r.found[0].message, /^Boundaries cannot tell where "@\/infra\/db" points, so it was not checked/);
+  assert.match(r.found[0].message, /^Boundaries cannot tell where "@\/infra\/db" leads, so it was not checked/);
 });
 
 test("config mistakes stop sync and say why", () => {
@@ -193,7 +193,7 @@ test("npm packages and Node modules are never taken for project files", () => {
   const source = `import "react";\nimport "node:fs";\nimport "lodash/get";\nimport "@scope/pkg";\nimport "infra/db";\n`;
   const config = `{ layers: { domain: "src/domain/**", app: "src/**" } }`;
   for (const [name, options] of [["base-url", { baseUrl: "src" }], ["star", { baseUrl: "src", paths: { "*": ["./*", "./types/*"] } }]]) {
-    const r = check(tiny(name, config, source, { "tsconfig.json": { compilerOptions: options }, "fixtures/react/package.json": { name: "react" } }));
+    const r = check(tiny(name, config, source, { "tsconfig.json": { compilerOptions: options }, "fixtures/react/package.json": { name: "react" }, "package.json": { dependencies: { react: "*", "@types/lodash": "*" }, devDependencies: { "@types/scope__pkg": "*" } } }));
     assert.deepEqual(at(r), ["5"], name);
   }
 });
@@ -218,4 +218,54 @@ test("biome lint --suppress writes a comment that works", (t) => {
   const text = readFileSync(path.join(dir, "src/domain/a.ts"), "utf8");
   assert.match(text, /biome-ignore lint\/plugin.*: known/);
   assert.deepEqual(check(dir).found, []);
+});
+
+const untraced = (r) => r.found.filter((d) => d.message.startsWith("Boundaries cannot tell")).map((d) => /"(.+?)" leads/.exec(d.message)[1]);
+
+test("an import nothing accounts for is reported, unless it is listed as external", () => {
+  const source = `import "left-pad";\nimport "virtual:pwa";\nimport "fs/promises";\nimport "https://esm.sh/x";\nimport "$app/stores";\nimport "./gone";\nimport "raw-loader!../infra/db";\n`;
+  const r = check(tiny("untraced", `{ ${LAYERS}, external: ["$app/**"] }`, source));
+  assert.deepEqual(untraced(r), ["left-pad"]);
+  assert.deepEqual(at(r), ["1", "7"]);
+  assert.equal(r.status, 1);
+});
+
+test("a nested folder keeps the aliases of the root", () => {
+  const source = `import "@app/infra/db";\n`;
+  const root = { "tsconfig.json": { compilerOptions: { paths: { "@app/*": ["./src/*"] } } } };
+  for (const [name, extra] of [["nested-build", { "src/domain/tsconfig.build.json": {} }], ["nested-imports", { "src/domain/package.json": { imports: { "#x": "./a.ts" } } }]]) {
+    assert.deepEqual(at(check(tiny(name, `{ ${LAYERS} }`, source, { ...root, ...extra }))), ["1"], name);
+  }
+});
+
+test("aliases that lead nowhere", () => {
+  refused("dead-alias", `{ ${LAYERS}, aliases: { "@/*": "scr/*" } }`, /Alias "@\/\*": no file lies under "scr\/\*"/);
+  const r = check(tiny("dead-paths", `{ ${LAYERS} }`, `import "@/infra/db";\nimport "#app/infra/db.js";\nimport "$lib/x";\n`, { "tsconfig.json": { extends: "./.svelte-kit/tsconfig.json", compilerOptions: { paths: { "@/*": ["./scr/*"] } } }, "package.json": { imports: { "#app/*": "./dist/*" } } }));
+  assert.deepEqual(untraced(r), ["@/infra/db", "#app/infra/db.js", "$lib/x"]);
+});
+
+test("an alias to files that git ignores is not a typo", () => {
+  const r = check(tiny("generated", `{ ${LAYERS} }`, `import "@/generated/client";\n`, { "tsconfig.json": { compilerOptions: { paths: { "@/*": ["./src/*"] } } } }));
+  assert.deepEqual(r.found, []);
+});
+
+test("a workspace package whose source cannot be found", () => {
+  const r = check(tiny("no-entry", `{ layers: { domain: "src/domain/**", db: "packages/db/lib/**" } }`, `import "@acme/db";\n`, { "package.json": { workspaces: ["packages/*"] }, "packages/db/package.json": { name: "@acme/db", main: "dist/main.js" }, "packages/db/lib/main.ts": "" }));
+  assert.deepEqual(untraced(r), ["@acme/db"]);
+});
+
+test("references to configs in another folder", () => {
+  const r = check(tiny("references", `{ ${LAYERS} }`, `import "@/infra/db";\n`, { "tsconfig.json": { references: [{ path: "./config/tsconfig.app.json" }] }, "config/tsconfig.app.json": { compilerOptions: { paths: { "@/*": ["../src/*"] } } } }));
+  assert.deepEqual(r.found.map((d) => d.message), ['Layer "domain" may not import layer "infra". Import: "@/infra/db".']);
+});
+
+test("a glob for direct children says what it leaves out", () => {
+  const dir = project("children", `{ layers: { domain: "src/domain/*", infra: "src/infra/**" } }`, undefined, { "src/domain/deep/b.ts": "" });
+  assert.match(sync(dir).stderr, /note: "src\/domain\/\*" does not reach 1 file in folders below it.*Use "src\/domain\/\*\*"/);
+});
+
+test("isolate keeps the kinds of folder inside one part together", () => {
+  const tree = { "src/features/cart/ui/a.ts": `import "../model/b";\nimport "../../pay/model/c";\n`, "src/features/cart/model/b.ts": "", "src/features/pay/model/c.ts": "", "src/one/a.ts": `import "../two/b";\n`, "src/two/b.ts": "" };
+  const r = check(tiny("isolate-braces", `{ layers: { features: { files: "src/features/*/{ui,model}/**", isolate: true }, named: { files: "src/{one,two}/**", isolate: true } } }`, undefined, tree));
+  assert.deepEqual(r.found.map((d) => `${d.file}:${d.line}`).sort(), ["src/features/cart/ui/a.ts:2", "src/one/a.ts:1"]);
 });

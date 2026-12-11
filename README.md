@@ -73,6 +73,7 @@ a typo in a folder name would otherwise switch a rule off without anyone noticin
 | `default` | `"deny"` (default) or `"allow"`, for pairs no rule mentions. Imports inside one layer are always fine, unless `isolate` is on. |
 | `typeImports` | `"check"` (default) or `"ignore"`. |
 | `aliases` | Aliases that are not in tsconfig, such as Vite's: `{ "@/*": "src/*" }`. |
+| `external` | Globs for imports that are not part of this project and not in package.json, such as `["$app/**", "@theme/**"]`. |
 | `callees` | Calls treated as imports. Default `["require"]`. For example, add `"jest.mock"`. |
 | `severity` | `"error"` (default), `"warning"`, `"information"` or `"hint"`. |
 | `root` | The project folder, relative to the config. Default `"."`. |
@@ -87,10 +88,13 @@ Suppress one import with `// biome-ignore lint/plugin/boundary: reason`.
 
 ## What it checks
 
-`import`, `export ... from`, `import type`, `import x = require()`, `import("...")`, `require("...")` and `import("...").Type`. An import
-that starts with `@/` or `~/` and matches no alias is reported too, because it could not be checked.
+`import`, `export ... from`, `import type`, `import x = require()`, `import("...")`, `require("...")` and `import("...").Type`.
 
-Not checked: computed paths such as `` import(`./${name}`) ``, npm packages, files in no layer, and any `<script>` after the first one in a Vue or
+An import it cannot trace is reported as well, because skipping it would look like a clean result. That is one that matches no file, no layer, no
+dependency in any package.json and no module of Node. Usually it is an alias to add to `aliases`, a package missing from package.json, or
+something a framework makes up, which belongs in `external`.
+
+Not checked: computed paths such as `` import(`./${name}`) ``, npm packages, imports from files in no layer, and any `<script>` after the first one in a Vue or
 Svelte file, which Biome does not show to plugins.
 
 ## Limits
@@ -98,6 +102,10 @@ Svelte file, which Biome does not show to plugins.
 - **Nested `biome.json` files** drop the plugin for their folder unless they have `"extends": "//"`.
 - **Editors** do not notice a new `sync` until `biome.json` is saved or the Biome server restarts.
 - **Yarn Plug'n'Play** does not work, because Biome cannot load packages from it. Use `nodeLinker: node-modules`.
+- **SvelteKit and others that generate their tsconfig:** run the framework once before `sync`, or its aliases are not known yet.
+- **Very large projects:** Biome skips files over 1 MiB and says so. Past about 15,000 source files that is the generated file itself, which
+  still works as a plugin. Add `"!boundaries.generated.mjs"` to `files.includes` to silence it.
+- **Windows:** a path typed in another case than on disk, such as `biome check SRC`, is not matched to a layer.
 - **Symbolic links:** a file that Biome is given through a link from outside the project is not checked.
 - It depends on two things Biome does not document: a plugin may import other JavaScript files, and an error trace shows where the plugin
   is. If either goes away, the plugin stops with an error. It does not pass quietly.

@@ -1,0 +1,25 @@
+name: test
+on:
+  push: { branches: [main] }
+  pull_request:
+  schedule: [{ cron: "17 6 * * *" }] # Biome's plugin API is a preview, so try each new release the next morning
+permissions: { contents: read }
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        biome: ["2.6.5", latest]
+        node: ["22"]
+        include:
+          - { os: ubuntu-latest, biome: latest, node: "20" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: "${{ matrix.node }}" }
+      - run: npm ci --ignore-scripts
+      - run: npm install --no-save --ignore-scripts @biomejs/biome@${{ matrix.biome }}
+      - run: npm test

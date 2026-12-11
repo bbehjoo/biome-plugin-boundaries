@@ -51,11 +51,12 @@ test("scan reads paths through extends, package imports and workspace packages",
   assert.deepEqual(mono.packages["@acme/ui"], { dir: "packages/ui", exports: { "./button": "packages/ui/src/button.ts" } });
   assert.deepEqual(mono.packages["@acme/data"].exports, { ".": "packages/data/src/index.ts" });
   const one = scan(setup("layered", "scan-layered"));
-  assert.deepEqual(one.scopes[0].paths, { "@/*": ["src/*"], "~infra": ["src/infra/index.ts"], "#infra/*": ["src/infra/*.ts"] });
+  assert.deepEqual(one.scopes[0].paths, { "@/*": ["src/*"], "~infra": ["src/infra/index.ts"] });
+  assert.deepEqual(one.imports, [{ dir: "", imports: { "#infra/*": ["src/infra/*.ts"] } }]);
 });
 
 test("workspace folders from pnpm-workspace.yaml", () => {
-  for (const [i, yaml] of ["packages:\n  # ours\n  - 'libs/*'\n\n  - \"tools/**\" # more\n  - '!libs/old'\ncatalog:\n  - no/*\n", "packages: ['libs/*', tools/**, \"!libs/old\"]\n", "packages:\r\n- libs/*\r\n- tools/**\r\n- '!libs/old'\r\n"].entries()) {
+  for (const [i, yaml] of ["packages:\n  # ours\n  - 'libs/*'\n\n  - \"tools/**\" # more\n  - '!libs/old'\ncatalog:\n  - no/*\n", "packages: ['libs/*', tools/**, \"!libs/old\"]\n", "packages:\r\n- libs/*\r\n- tools/**\r\n- '!libs/old'\r\n", '"packages":\n  - libs/{build,old}\n  - tools/**\n  - "!libs/old"\n', "packages:\n  - libs/+(build|new)\n  - tools/**\n"].entries()) {
     const dir = setup("tiny", `pnpm-${i}`);
     writeFileSync(path.join(dir, "pnpm-workspace.yaml"), yaml);
     for (const p of ["libs/build", "libs/old", "tools/a/b", "fixtures/react", "no/x"]) {

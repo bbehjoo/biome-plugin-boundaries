@@ -95,19 +95,28 @@ function findExtended(dir, ext) {
 }
 
 /**
- * The config of each folder: tsconfig.json and the ones beside it that it references, as Vite sets up. Failing that,
- * jsconfig.json, and failing that any other, such as the tsconfig.base.json at the top of an Nx workspace.
+ * [folder, config file] pairs. A folder gets its own aliases from a tsconfig.json or jsconfig.json, and from configs
+ * with other names that it references, as Vite sets up. At the top, any name will do when there is no such file,
+ * because an Nx workspace has only a tsconfig.base.json there.
  */
 function tsconfigs(files, read) {
-  const byDir = new Map();
-  for (const f of files.filter((f) => /(^|\/)[tj]sconfig[^/]*\.json$/.test(f))) byDir.set(dirOf(f), [...(byDir.get(dirOf(f)) ?? []), f]);
-  return [...byDir].flatMap(([dir, all]) => {
+  const all = files.filter((f) => /(^|\/)[tj]sconfig[^/]*\.json$/.test(f));
+  const out = [];
+  for (const dir of new Set(["", ...all.map(dirOf)])) {
     const at = (name) => path.posix.join(dir, name);
     const main = [at("tsconfig.json"), at("jsconfig.json")].find((f) => all.includes(f));
-    if (!main) return all;
-    const refs = [read(main)?.references ?? []].flat().map((r) => (typeof r?.path === "string" ? at(r.path) : ""));
-    return [main, ...all.filter((f) => f !== main && refs.includes(f))];
-  });
+    if (!main) {
+      if (dir === "") out.push(...all.filter((f) => dirOf(f) === "").map((f) => [dir, f]));
+      continue;
+    }
+    out.push([dir, main]);
+    for (const ref of [read(main)?.references ?? []].flat()) {
+      const f = typeof ref?.path === "string" ? at(ref.path) : "";
+      // A reference to a folder, or to its tsconfig.json, is another project with aliases of its own.
+      if (/\.json$/.test(f) && !/(^|\/)tsconfig\.json$/.test(f) && files.includes(f)) out.push([dir, f]);
+    }
+  }
+  return out;
 }
 
 /** First target in an exports/imports value that is a source file we can see. */
@@ -125,16 +134,36 @@ function workspaceGlobs(root, read) {
   const own = read("package.json")?.workspaces;
   const globs = Array.isArray(own) ? [...own] : [...(own?.packages ?? [])];
   const pnpm = path.join(root, "pnpm-workspace.yaml");
-  if (existsSync(pnpm)) {
-    const block = /^packages:[ \t]*(\[[^\]]*\]|(?:(?:#.*)?\r?\n(?:[ \t]*(?:-.*|#.*)?(?=\r?\n|$)))+)/m.exec(readFileSync(pnpm, "utf8").replace(/^\uFEFF/, ""))?.[1] ?? "";
-    for (const m of block.matchAll(/(?:^[ \t]*-[ \t]*|[[,]\s*)(?:"([^"]*)"|'([^']*)'|([^\s#,\]'"][^\s#,\]]*))/gm)) globs.push(m[1] ?? m[2] ?? m[3]);
-  }
+  if (existsSync(pnpm)) globs.push(...pnpmPackages(readFileSync(pnpm, "utf8")));
   return globs.filter((g) => typeof g === "string");
 }
 
+/** The "packages" list of a pnpm-workspace.yaml, in either YAML list style. */
+function pnpmPackages(text) {
+  const lines = text.replace(/^﻿/, "").split(/\r?\n/);
+  const start = lines.findIndex((l) => /^(["']?)packages\1[ \t]*:/.test(l));
+  if (start < 0) return [];
+  const rest = lines[start].replace(/^[^:]*:/, "");
+  const value = (v) => /^"([^"]*)"|^'([^']*)'/.exec(v)?.slice(1).find((x) => x !== undefined) ?? v.replace(/\s+#.*$/, "").trim();
+  if (/^\s*\[/.test(rest)) {
+    const inline = [rest, ...lines.slice(start + 1)].join("\n").replace(/^\s*\[/, "");
+    return [...inline.slice(0, inline.search(/\](?=\s*(?:#|\n|$))/)).matchAll(/"[^"]*"|'[^']*'|[^\s,"'][^,]*/g)].map((m) => value(m[0].trim()));
+  }
+  const out = [];
+  for (const line of lines.slice(start + 1)) {
+    const item = /^\s*-\s+(.*)$/.exec(line);
+    if (item) out.push(value(item[1].trim()));
+    else if (line.trim() && !/^\s*#/.test(line)) break;
+  }
+  return out;
+}
+
+/** A workspace glob as ours: +(a|b) becomes {a,b}. */
+const memberGlob = (g) => globToRegExp(g.replace(/^!/, "").replace(/^\.\//, "").replace(/\/$/, "").replace(/[@+?*]\(([^()]*)\)/g, (_, list) => `{${list.replace(/\|/g, ",")}}`));
+
 export const GENERATED = "boundaries.generated.mjs";
 
-/** @returns {{ scopes: object[], packages: object, files: string[] }} paths relative to `root`, with "/" */
+/** @returns {{ scopes: object[], imports: object[], packages: object, dependencies: string[], files: string[] }} paths relative to `root`, with "/" */
 export function scan(root, { warn = () => {} } = {}) {
   const files = listFiles(root);
   const has = new Set(files);
@@ -148,17 +177,18 @@ export function scan(root, { warn = () => {} } = {}) {
   };
   const scopes = new Map();
   const scope = (dir) => scopes.get(dir) ?? scopes.set(dir, { dir, paths: {} }).get(dir);
-  for (const f of tsconfigs(files, read)) {
+  for (const [dir, f] of tsconfigs(files, read)) {
     const { paths, baseUrl } = aliasesOf(root, path.join(root, f), warn);
-    const s = scope(dirOf(f));
+    const s = scope(dir);
     s.paths = { ...paths, ...s.paths };
     if (baseUrl !== undefined) s.baseUrl ??= baseUrl;
   }
 
   const globs = workspaceGlobs(root, read);
-  const clean = (g) => globToRegExp(g.replace(/^!/, "").replace(/^\.\//, "").replace(/\/$/, ""));
-  const inside = globs.filter((g) => g[0] !== "!").map(clean);
-  const outside = globs.filter((g) => g[0] === "!").map(clean);
+  const inside = globs.filter((g) => g[0] !== "!").map(memberGlob);
+  const outside = globs.filter((g) => g[0] === "!").map(memberGlob);
+  const imports = [];
+  const dependencies = new Set();
   const packages = {};
   for (const f of files.filter((f) => /(^|\/)package\.json$/.test(f))) {
     const dir = dirOf(f);
@@ -168,12 +198,21 @@ export function scan(root, { warn = () => {} } = {}) {
     const at = (p) => path.posix.join(dir, p);
     // A pattern counts when some file fits it.
     const exists = (p) => p.startsWith("./") && (p.includes("*") ? files.some((file) => fits(at(p), file)) : has.has(at(p)));
+    const own = {};
     for (const [key, value] of Object.entries(pkg.imports ?? {})) {
-      const target = pick(value, exists);
-      if (!target) continue;
-      // "imports" apply to every file of the package, also those under a nested tsconfig.
-      const ds = [...scopes.keys()].filter((d) => dir === "" || d === dir || d.startsWith(`${dir}/`));
-      for (const d of new Set([dir, ...ds])) scope(d).paths[key] ??= [at(target)];
+      // One that leads to no file is kept, so that using it is reported and not passed over.
+      const target = pick(value, exists) ?? pick(value, (p) => p.startsWith("./"));
+      if (target) own[key] = [at(target)];
+      else if (pick(value, () => true)) dependencies.add(key.split("/")[0]);
+    }
+    imports.push({ dir, imports: own });
+    for (const kind of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
+      for (const name of Object.keys(pkg[kind] ?? {})) {
+        dependencies.add(name);
+        // @types/estree stands for "estree", and @types/babel__core for "@babel/core".
+        const typed = /^@types\/(?:(.+)__)?(.+)$/.exec(name);
+        if (typed) dependencies.add(typed[1] ? `@${typed[1]}/${typed[2]}` : typed[2]);
+      }
     }
     if (!pkg.name || dir === "" || !member) continue;
     const entry = { dir };
@@ -188,7 +227,9 @@ export function scan(root, { warn = () => {} } = {}) {
   return {
     // A nested scope with no paths of its own still blocks the parent's, as in TypeScript, so keep it.
     scopes: [...scopes.values()].filter((s) => s.dir !== "" || Object.keys(s.paths).length || s.baseUrl !== undefined),
+    imports: imports.some((i) => Object.keys(i.imports).length) ? imports : [],
     packages,
+    dependencies: [...dependencies].filter((name) => !Object.hasOwn(packages, name)).sort(),
     // Without the generated file, or writing it would make it out of date.
     files: files.filter((f) => SOURCE.test(f) && path.posix.basename(f) !== GENERATED),
   };

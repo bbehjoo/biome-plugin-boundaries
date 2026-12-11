@@ -6,14 +6,14 @@ Measured 2026-12-10 on Windows 11, Node 26, Biome 2.6.10 unless stated. Yes, it 
 
 | | JavaScript plugin | GritQL plugin |
 |---|---|---|
-| File path | `ctx.filePath`, absolute | `$filename`, absolute. Works in 2.4.0 and later (tested), fails to compile in 2.3.0. The docs say it has none |
-| Import text | Yes, from the syntax tree | Yes, `JsModuleSource()`. `import()` and `require()` need patterns of their own |
+| File path | `ctx.filePath`, absolute | `$filename`, absolute. The docs say it has none. The test plugin using it worked on 2.4.0 to 2.6.10 and not on 2.0.0 or 2.3.0 |
+| Import text | Yes, from the syntax tree | Yes, `JsModuleSource()`. `import()` and `require()` are not covered by it |
 | Rule options | None | None |
-| Read a file or JSON | No. `node:fs` is "module not found", and JSON is parsed as JavaScript and fails | No |
-| Import other JS files | Yes: relative `.js` and `.ts` with extension, and npm packages by name. ESM only | No |
-| Globals | Language built-ins only. No `process`, `console`, `require` or `fetch`. `import.meta.url` is undefined | None |
+| Read a file or JSON | No. `node:fs` is "module not found", and JSON is parsed as JavaScript and fails | No way found |
+| Import other JS files | Yes: relative `.js` and `.ts` with extension, and npm packages by name. ESM only | Not tried |
+| Globals | Language built-ins only. No `process`, `console`, `require` or `fetch`. `import.meta.url` is undefined | Does not apply |
 | Own location | Only through `new Error().stack` | No |
-| State between files | Yes. Modules load once per worker thread, 16 here | No |
+| State between files | Yes. Modules load once per worker thread, 16 here | Not tried |
 | Custom functions | Any JavaScript | No: a `js` function does not compile |
 
 Importing other files is what makes this usable, and Biome's docs do not mention it.

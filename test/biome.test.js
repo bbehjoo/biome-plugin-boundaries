@@ -250,7 +250,7 @@ test("an alias to files that git ignores is not a typo", () => {
 });
 
 test("a workspace package whose source cannot be found", () => {
-  const r = check(tiny("no-entry", `{ layers: { domain: "src/domain/**", db: "packages/db/lib/**" } }`, `import "@acme/db";\n`, { "package.json": { workspaces: ["packages/*"] }, "packages/db/package.json": { name: "@acme/db", main: "dist/main.js" }, "packages/db/lib/main.ts": "" }));
+  const r = check(tiny("no-entry", `{ layers: { domain: "src/domain/**", db: "packages/db/lib/**" } }`, `import "@acme/db";\n`, { "package.json": { workspaces: ["packages/*"] }, "packages/db/package.json": { name: "@acme/db", main: "dist/main.js" }, "packages/db/lib/entry.ts": "" }));
   assert.deepEqual(untraced(r), ["@acme/db"]);
 });
 
@@ -268,4 +268,46 @@ test("isolate keeps the kinds of folder inside one part together", () => {
   const tree = { "src/features/cart/ui/a.ts": `import "../model/b";\nimport "../../pay/model/c";\n`, "src/features/cart/model/b.ts": "", "src/features/pay/model/c.ts": "", "src/one/a.ts": `import "../two/b";\n`, "src/two/b.ts": "" };
   const r = check(tiny("isolate-braces", `{ layers: { features: { files: "src/features/*/{ui,model}/**", isolate: true }, named: { files: "src/{one,two}/**", isolate: true } } }`, undefined, tree));
   assert.deepEqual(r.found.map((d) => `${d.file}:${d.line}`).sort(), ["src/features/cart/ui/a.ts:2", "src/one/a.ts:1"]);
+});
+
+test("local packages that the top package.json does not list as workspaces", () => {
+  const config = `{ layers: { domain: "src/domain/**", db: "**/packages/db/**" } }`;
+  const db = (dir) => ({ [`${dir}packages/db/package.json`]: { name: "@acme/db", main: "index.js" }, [`${dir}packages/db/index.js`]: "" });
+  for (const [name, tree] of [
+    ["file-dependency", { ...db(""), "package.json": { dependencies: { "@acme/db": "file:./packages/db" } } }],
+    ["nested-workspace", { ...db("web/"), "package.json": { dependencies: { "@acme/db": "*" } }, "web/package.json": { workspaces: ["packages/*"] } }],
+    ["nested-pnpm", { ...db("web/"), "package.json": { dependencies: { "@acme/db": "*" } }, "web/pnpm-workspace.yaml": "packages:\n  - packages/*\n" }],
+  ]) assert.deepEqual(check(tiny(name, config, `import "@acme/db";\n`, tree)).found.map((d) => d.message), ['Layer "domain" may not import layer "db". Import: "@acme/db".'], name);
+});
+
+test("a fixture named like a dependency stays a fixture", () => {
+  const r = check(tiny("fixture-name", `{ layers: { domain: "src/domain/**", rest: "fixtures/**" } }`, `import "react";\n`, { "package.json": { workspaces: ["packages/*"], dependencies: { react: "18" } }, "fixtures/react/package.json": { name: "react" }, "fixtures/react/index.js": "" }));
+  assert.deepEqual(r.found, []);
+});
+
+test("assets found through baseUrl", () => {
+  for (const [name, options] of [["asset-base", { baseUrl: "src" }], ["asset-star", { paths: { "*": ["./src/*"] } }]]) {
+    const r = check(tiny(name, `{ layers: { domain: "src/domain/**", infra: "src/infra/**", images: { files: "src/images/**", allowEmpty: true } }, rules: [{ from: "domain", allow: "images" }] }`, `import "images/logo.png";\nimport "images/beep.mp3";\nimport "infra/x.svg";\nimport "images/gone.png";\n`, { "tsconfig.json": { compilerOptions: options }, "src/images/logo.png": "", "src/images/beep.mp3": "", "src/infra/x.svg": "" }));
+    assert.deepEqual(at(r), ["3", "4"], name);
+  }
+});
+
+test("folders named like Node modules", () => {
+  const r = check(tiny("builtin-names", `{ ${LAYERS} }`, `import "events/db";\nimport "util/db";\nimport "events";\nimport "util/types";\nimport "node:events";\n`));
+  assert.deepEqual(untraced(r), ["events/db", "util/db"]);
+});
+
+test("paths from the app's own root, as Vite reads them", () => {
+  const r = check(tiny("vite-root", `{ layers: { domain: "**/src/domain/**", infra: "**/src/infra/**" } }`, `import "/src/infra/db";\nimport "/vite.svg";\n`, { "apps/web/src/domain/b.ts": `import "/src/infra/only";\n`, "apps/web/src/infra/only.ts": "" }));
+  assert.deepEqual(r.found.map((d) => `${d.file}:${d.line}`).sort(), ["apps/web/src/domain/b.ts:1", "src/domain/a.ts:1"]);
+});
+
+test("exports that point into a folder not built yet", () => {
+  const r = check(tiny("unbuilt", `{ layers: { domain: "src/domain/**", internal: "packages/db/src/internal/**", db: "packages/db/**" }, rules: [{ from: "domain", allow: "db" }] }`, `import "@acme/db/admin";\nimport "@acme/db";\n`, { "package.json": { workspaces: ["packages/*"] }, "packages/db/package.json": { name: "@acme/db", exports: { ".": { types: "./dist/types/index.d.ts", default: "./dist/index.js" }, "./admin": "./dist/internal/admin.js" } }, "packages/db/src/index.ts": "", "packages/db/src/internal/admin.ts": "" }));
+  assert.deepEqual(at(r), ["1"]);
+});
+
+test("a workspace package that no layer reaches into is no concern", () => {
+  const r = check(tiny("no-layer-package", `{ ${LAYERS} }`, `import "tool";\n`, { "package.json": { workspaces: ["packages/*"] }, "packages/tool/package.json": { name: "tool", main: "dist/x.js" }, "packages/tool/odd/x.ts": "" }));
+  assert.deepEqual(r.found, []);
 });

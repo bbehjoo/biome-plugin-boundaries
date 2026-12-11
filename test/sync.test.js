@@ -48,7 +48,7 @@ test("scan reads paths through extends, package imports and workspace packages",
   const web = mono.scopes.find((s) => s.dir === "apps/web");
   assert.deepEqual(web.paths, { "~/*": ["apps/web/src/*"] });
   assert.deepEqual(mono.scopes.find((s) => s.dir === "packages/ui").paths, { "@lib/data": ["packages/data/src/index.ts"] });
-  assert.deepEqual(mono.packages["@acme/ui"], { dir: "packages/ui", exports: { "./button": "packages/ui/src/button.ts" } });
+  assert.deepEqual(mono.packages["@acme/ui"], { dir: "packages/ui", exports: { ".": "packages/ui/src/index.ts", "./button": "packages/ui/src/button.ts" } });
   assert.deepEqual(mono.packages["@acme/data"].exports, { ".": "packages/data/src/index.ts" });
   const one = scan(setup("layered", "scan-layered"));
   assert.deepEqual(one.scopes[0].paths, { "@/*": ["src/*"], "~infra": ["src/infra/index.ts"] });

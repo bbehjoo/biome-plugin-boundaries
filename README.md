@@ -59,7 +59,7 @@ when the file is missing. `biome-boundaries sync --check` fails if the file is o
 ## What sync is for
 
 A Biome plugin cannot read files. `sync` gives it what it needs: your file names, tsconfig `paths` and `baseUrl`, `imports` in
-package.json, and the packages of an npm, pnpm or Yarn workspace. It also stops, with a message, when a layer matches no files, because
+package.json, your declared dependencies, and the packages of an npm, pnpm or Yarn workspace. It also stops, with a message, when a layer matches no files, because
 a typo in a folder name would otherwise switch a rule off without anyone noticing.
 
 ## Config

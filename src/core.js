@@ -191,6 +191,7 @@ export function candidates(path) {
   else if (KNOWN_EXT.test(path)) out.push(path);
   for (const e of EXTS) out.push(`${path}.${e}`);
   for (const e of EXTS) out.push(path ? `${path}/index.${e}` : `index.${e}`);
+  if (/\.[^/.]+$/.test(path)) out.push(path); // any other kind of file
   return out;
 }
 
@@ -218,6 +219,11 @@ export function targets(c, fromFile, spec) {
     return p === undefined ? [] : [{ paths: [p], sure: true }];
   }
   const out = [];
+  if (spec[0] === "/") {
+    // Vite reads this from the folder of the app, which is one of the folders above the file. Often it is a public asset.
+    const dirs = fromFile.split("/").slice(0, -1);
+    return [{ paths: [...dirs.map((_, i) => dirs.slice(0, dirs.length - i).join("/") + spec), spec.slice(1)], sure: false }];
+  }
   const inline = matchAlias(c.aliases, spec);
   if (inline) out.push({ paths: known(inline.paths), sure: true, alias: inline });
   const around = (s) => s.dir === "" || fromFile.startsWith(`${s.dir}/`);
@@ -233,7 +239,7 @@ export function targets(c, fromFile, spec) {
     const sub = spec.slice(name.length + 1);
     const exported = matchAlias(pkg.exports, sub ? `./${sub}` : ".");
     if (exported) out.push({ paths: known(exported.paths), sure: true });
-    else out.push({ paths: sub ? [`${pkg.dir}/${sub}`, `${pkg.dir}/src/${sub}`] : [`${pkg.dir}/src/index`, `${pkg.dir}/index`], sure: true });
+    else out.push({ paths: sub ? [`${pkg.dir}/${sub}`, `${pkg.dir}/src/${sub}`] : [`${pkg.dir}/src/index`, `${pkg.dir}/index`], sure: true, pkg });
   }
   if (scope?.baseUrl !== undefined) {
     const p = join(scope.baseUrl, spec);
@@ -251,16 +257,22 @@ function alive(c, alias) {
   return c.aliveCache.get(alias.entry);
 }
 
+function layered(c, pkg) {
+  if (!c.aliveCache.has(pkg)) c.aliveCache.set(pkg, [...c.files].some((f) => f.startsWith(`${pkg.dir}/`) && layerOf(c, f)));
+  return c.aliveCache.get(pkg);
+}
+
 // Node's own modules, which may be imported without "node:".
 const BUILTIN = new Set(
-  "assert async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns domain events fs http http2 https inspector module net os path perf_hooks process punycode querystring readline repl stream string_decoder sys timers tls trace_events tty url util v8 vm wasi worker_threads zlib".split(" "),
+  // A name with a path after it counts only for the few that exist, or a folder called "events" would pass for Node's.
+  "assert/strict dns/promises fs/promises inspector/promises path/posix path/win32 readline/promises stream/consumers stream/promises stream/web timers/promises util/types assert async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns domain events fs http http2 https inspector module net os path perf_hooks process punycode querystring readline repl stream string_decoder sys timers tls trace_events tty url util v8 vm wasi worker_threads zlib".split(" "),
 );
 
 /** Known to be somebody else's: a declared dependency, a module of the runtime, a URL, or listed as external. */
 function isExternal(c, spec) {
   const parts = spec.split("/");
   const name = spec[0] === "@" ? parts.slice(0, 2).join("/") : parts[0];
-  return /^[a-z][a-z0-9+.-]*:/i.test(spec) || spec[0] === "/" || BUILTIN.has(parts[0]) || c.dependencies.has(name) || c.external.some((re) => re.test(spec));
+  return /^[a-z][a-z0-9+.-]*:/i.test(spec) || spec[0] === "/" || BUILTIN.has(spec) || c.dependencies.has(name) || c.external.some((re) => re.test(spec));
 }
 
 /**
@@ -285,6 +297,8 @@ function trace(c, fromFile, spec) {
   }
   const guess = places.find((place) => place.sure);
   const layers = guess ? guess.paths.map((p) => firstLayer(c, p)).filter(Boolean) : [];
+  // Nothing to miss in a workspace package that no layer reaches into.
+  if (guess?.pkg && !layers.length && !layered(c, guess.pkg)) return layers;
   if (layers.length || /^\.\.?(?:\/|$)/.test(bare) || (guess?.alias && alive(c, guess.alias)) || isExternal(c, bare)) return layers;
   return undefined;
 }

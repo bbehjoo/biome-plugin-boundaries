@@ -84,7 +84,7 @@ async function main(argv) {
 
   const data = scan(root, { warn: (m) => console.error(`warning: ${m}`) });
   compiled = compile(config, data);
-  const { counts, none, notes } = count(compiled, config, data.files.filter((f) => !f.endsWith(".json")));
+  const { counts, none, notes } = count(compiled, config, data.files.filter((f) => /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/.test(f)));
 
   const text = `${HEADER}
 // Run it again when files, tsconfig paths or workspace packages change.

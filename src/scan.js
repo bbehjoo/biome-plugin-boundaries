@@ -3,9 +3,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { globToRegExp } from "./core.js";
+import { candidates, globToRegExp } from "./core.js";
 
 const SOURCE = /\.(?:[cm]?[jt]sx?|json|vue|svelte|astro)$/;
+const DEPENDENCIES = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 const CONDITIONS = ["source", "development", "types", "import", "module", "default", "node", "browser", "require"];
 
 /** JSON with comments and trailing commas. String aware, because "@/*" looks like a comment. */
@@ -129,13 +130,38 @@ function pick(value, exists) {
   }
 }
 
-/** Globs of the workspace's package folders, from package.json or pnpm-workspace.yaml. */
-function workspaceGlobs(root, read) {
-  const own = read("package.json")?.workspaces;
-  const globs = Array.isArray(own) ? [...own] : [...(own?.packages ?? [])];
-  const pnpm = path.join(root, "pnpm-workspace.yaml");
-  if (existsSync(pnpm)) globs.push(...pnpmPackages(readFileSync(pnpm, "utf8")));
-  return globs.filter((g) => typeof g === "string");
+/**
+ * Says whether a folder is one of the project's own packages. They are listed in "workspaces" or pnpm-workspace.yaml, which need not
+ * be at the top, or named by a dependency on a folder. Any other package.json is a fixture or an example, even if it is called "react".
+ */
+function localPackages(root, files, read) {
+  const groups = [];
+  const linked = new Set();
+  for (const f of files.filter((f) => /(^|\/)(?:package\.json|pnpm-workspace\.yaml)$/.test(f))) {
+    const dir = dirOf(f);
+    let globs;
+    if (f.endsWith(".yaml")) globs = pnpmPackages(readFileSync(path.join(root, f), "utf8"));
+    else {
+      const pkg = read(f);
+      const own = pkg?.workspaces;
+      globs = Array.isArray(own) ? own : (own?.packages ?? []);
+      for (const kind of DEPENDENCIES) {
+        for (const version of Object.values(pkg?.[kind] ?? {})) {
+          const to = /^(?:file|link|portal):(.+)$/.exec(version)?.[1];
+          if (to) linked.add(path.posix.join(dir, to.replace(/\/$/, "")));
+        }
+      }
+    }
+    globs = [globs].flat().filter((g) => typeof g === "string");
+    if (globs.length) groups.push({ dir, inside: globs.filter((g) => g[0] !== "!").map(memberGlob), outside: globs.filter((g) => g[0] === "!").map(memberGlob) });
+  }
+  return (dir) =>
+    linked.has(dir) ||
+    groups.some((g) => {
+      if (g.dir && !dir.startsWith(`${g.dir}/`)) return false;
+      const below = g.dir ? dir.slice(g.dir.length + 1) : dir;
+      return g.inside.some((re) => re.test(below)) && !g.outside.some((re) => re.test(below));
+    });
 }
 
 /** The "packages" list of a pnpm-workspace.yaml, in either YAML list style. */
@@ -184,15 +210,12 @@ export function scan(root, { warn = () => {} } = {}) {
     if (baseUrl !== undefined) s.baseUrl ??= baseUrl;
   }
 
-  const globs = workspaceGlobs(root, read);
-  const inside = globs.filter((g) => g[0] !== "!").map(memberGlob);
-  const outside = globs.filter((g) => g[0] === "!").map(memberGlob);
+  const isLocal = localPackages(root, files, read);
   const imports = [];
   const dependencies = new Set();
   const packages = {};
   for (const f of files.filter((f) => /(^|\/)package\.json$/.test(f))) {
     const dir = dirOf(f);
-    const member = inside.some((re) => re.test(dir)) && !outside.some((re) => re.test(dir));
     const pkg = read(f);
     if (!pkg || typeof pkg !== "object") continue;
     const at = (p) => path.posix.join(dir, p);
@@ -206,7 +229,7 @@ export function scan(root, { warn = () => {} } = {}) {
       else if (pick(value, () => true)) dependencies.add(key.split("/")[0]);
     }
     imports.push({ dir, imports: own });
-    for (const kind of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
+    for (const kind of DEPENDENCIES) {
       for (const name of Object.keys(pkg[kind] ?? {})) {
         dependencies.add(name);
         // @types/estree stands for "estree", and @types/babel__core for "@babel/core".
@@ -214,16 +237,24 @@ export function scan(root, { warn = () => {} } = {}) {
         if (typed) dependencies.add(typed[1] ? `@${typed[1]}/${typed[2]}` : typed[2]);
       }
     }
-    if (!pkg.name || dir === "" || !member) continue;
+    if (!pkg.name || dir === "" || !isLocal(dir)) continue;
     const entry = { dir };
     const table = pkg.exports && typeof pkg.exports === "object" && Object.keys(pkg.exports).some((k) => k[0] === ".") ? pkg.exports : { ".": pkg.exports };
     const dotted = (p) => (typeof p === "string" ? (p.startsWith("./") ? p : `./${p}`) : undefined);
+    // "./dist/esm/admin.js" that is not built yet most likely comes from "./src/admin.ts".
+    const source = (p) => {
+      const rest = /^\.\/[^/]+\/(?:(?:esm|cjs|es|types|node|browser)\/)?(.+?)(?:\.d)?\.[cm]?[jt]sx?$/.exec(p)?.[1];
+      return rest && !rest.includes("*") ? ["./src/", "./lib/", "./"].flatMap((d) => candidates(d + rest)).find((f) => has.has(at(f))) : undefined;
+    };
     for (const [key, value] of Object.entries(table)) {
-      const target = pick(value, exists) ?? (key === "." ? ["source", "types", "module", "main"].map((k) => dotted(pkg[k])).find((p) => p && exists(p)) : undefined);
-      if (target) (entry.exports ??= {})[key] = at(target);
+      const target = pick(value, exists) ?? pick(value, (p) => source(p)) ?? (key === "." ? ["source", "types", "module", "main"].map((k) => dotted(pkg[k])).find((p) => p && (exists(p) || source(p))) : undefined);
+      if (target) (entry.exports ??= {})[key] = at(exists(target) ? target : source(target));
     }
     packages[pkg.name] = entry;
   }
+  // Where a bare name like "images/logo.png" can be a file of the project, the other kinds of file are needed as well.
+  const open = [...scopes.values()].flatMap((s) => [s.baseUrl, ...(s.paths["*"] ?? []).map((t) => t.split("*")[0].replace(/\/$/, ""))]).filter((d) => d !== undefined && !d.startsWith(".."));
+  const asset = (f) => open.some((d) => d === "" || f.startsWith(`${d}/`));
   return {
     // A nested scope with no paths of its own still blocks the parent's, as in TypeScript, so keep it.
     scopes: [...scopes.values()].filter((s) => s.dir !== "" || Object.keys(s.paths).length || s.baseUrl !== undefined),
@@ -231,7 +262,7 @@ export function scan(root, { warn = () => {} } = {}) {
     packages,
     dependencies: [...dependencies].filter((name) => !Object.hasOwn(packages, name)).sort(),
     // Without the generated file, or writing it would make it out of date.
-    files: files.filter((f) => SOURCE.test(f) && path.posix.basename(f) !== GENERATED),
+    files: files.filter((f) => (SOURCE.test(f) || asset(f)) && path.posix.basename(f) !== GENERATED),
   };
 }
 

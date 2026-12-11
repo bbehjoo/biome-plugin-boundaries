@@ -311,3 +311,15 @@ test("a workspace package that no layer reaches into is no concern", () => {
   const r = check(tiny("no-layer-package", `{ ${LAYERS} }`, `import "tool";\n`, { "package.json": { workspaces: ["packages/*"] }, "packages/tool/package.json": { name: "tool", main: "dist/x.js" }, "packages/tool/odd/x.ts": "" }));
   assert.deepEqual(r.found, []);
 });
+
+test("aliases that start with a slash", () => {
+  const source = `import "/@/infra/db";\n`;
+  assert.deepEqual(at(check(tiny("slash-paths", `{ ${LAYERS} }`, source, { "tsconfig.json": { compilerOptions: { paths: { "/@/*": ["./src/*"] } } } }))), ["1"]);
+  assert.deepEqual(at(check(tiny("slash-aliases", `{ ${LAYERS}, aliases: { "/@/*": "src/*" } }`, source))), ["1"]);
+});
+
+test("a fixture workspace that reuses a package name does not take it over", () => {
+  const tree = { "package.json": { workspaces: ["packages/*"] }, "packages/db/package.json": { name: "@acme/db", main: "index.js" }, "packages/db/index.js": "", "tests/fixture/package.json": { workspaces: ["packages/*"] }, "tests/fixture/packages/db/package.json": { name: "@acme/db", main: "index.js" }, "tests/fixture/packages/db/index.js": "" };
+  const r = check(tiny("fixture-workspace", `{ layers: { domain: "src/domain/**", db: "packages/db/**", tests: "tests/**" } }`, `import "@acme/db";\n`, tree));
+  assert.deepEqual(r.found.map((d) => /layer "(\w+)"\. Import/.exec(d.message)?.[1]), ["db"]);
+});

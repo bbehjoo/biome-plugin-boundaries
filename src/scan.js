@@ -250,7 +250,9 @@ export function scan(root, { warn = () => {} } = {}) {
       const target = pick(value, exists) ?? pick(value, (p) => source(p)) ?? (key === "." ? ["source", "types", "module", "main"].map((k) => dotted(pkg[k])).find((p) => p && (exists(p) || source(p))) : undefined);
       if (target) (entry.exports ??= {})[key] = at(exists(target) ? target : source(target));
     }
-    packages[pkg.name] = entry;
+    // Two packages of one name: a test fixture is usually deeper than the real one.
+    const before = packages[pkg.name];
+    if (!before || before.dir.split("/").length > dir.split("/").length) packages[pkg.name] = entry;
   }
   // Where a bare name like "images/logo.png" can be a file of the project, the other kinds of file are needed as well.
   const open = [...scopes.values()].flatMap((s) => [s.baseUrl, ...(s.paths["*"] ?? []).map((t) => t.split("*")[0].replace(/\/$/, ""))]).filter((d) => d !== undefined && !d.startsWith(".."));

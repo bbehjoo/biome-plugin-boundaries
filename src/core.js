@@ -219,11 +219,6 @@ export function targets(c, fromFile, spec) {
     return p === undefined ? [] : [{ paths: [p], sure: true }];
   }
   const out = [];
-  if (spec[0] === "/") {
-    // Vite reads this from the folder of the app, which is one of the folders above the file. Often it is a public asset.
-    const dirs = fromFile.split("/").slice(0, -1);
-    return [{ paths: [...dirs.map((_, i) => dirs.slice(0, dirs.length - i).join("/") + spec), spec.slice(1)], sure: false }];
-  }
   const inline = matchAlias(c.aliases, spec);
   if (inline) out.push({ paths: known(inline.paths), sure: true, alias: inline });
   const around = (s) => s.dir === "" || fromFile.startsWith(`${s.dir}/`);
@@ -232,6 +227,11 @@ export function targets(c, fromFile, spec) {
   if (hit) out.push({ paths: known(hit.paths), sure: hit.key !== "*", alias: hit });
   const own = spec[0] === "#" && matchAlias(c.imports.find(around)?.entries ?? [], spec);
   if (own) out.push({ paths: known(own.paths), sure: true, alias: own });
+  if (spec[0] === "/" && !out.length) {
+    // Vite reads this from the folder of the app, which is one of the folders above the file. Often it is a public asset.
+    const dirs = fromFile.split("/").slice(0, -1);
+    return [{ paths: [...dirs.map((_, i) => dirs.slice(0, dirs.length - i).join("/") + spec), spec.slice(1)], sure: false }];
+  }
   const parts = spec.split("/");
   const name = spec[0] === "@" ? parts.slice(0, 2).join("/") : parts[0];
   if (Object.hasOwn(c.packages, name)) {

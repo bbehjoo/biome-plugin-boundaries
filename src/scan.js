@@ -18,9 +18,12 @@ export function parseJsonc(text) {
 const rel = (root, abs) => path.relative(root, abs).replace(/\\/g, "/");
 const dirOf = (file) => (file.includes("/") ? path.posix.dirname(file) : "");
 
+// Only the repository's own ignore files, not a developer's personal ones, so that every machine writes the same file.
+const SHARED = ["-c", "core.excludesFile="];
+
 /** Every file of the project that git does not ignore, or every file outside node_modules when there is no git. */
 export function listFiles(root, warn = () => {}) {
-  const git = (...args) => execFileSync("git", ["ls-files", "-z", ...args], { cwd: root, encoding: "utf8", maxBuffer: 1 << 29, stdio: ["ignore", "pipe", "ignore"] }).split("\0").filter(Boolean);
+  const git = (...args) => execFileSync("git", [...SHARED, "ls-files", "-z", ...args], { cwd: root, encoding: "utf8", maxBuffer: 1 << 29, stdio: ["ignore", "pipe", "ignore"] }).split("\0").filter(Boolean);
   let files;
   try {
     const deleted = new Set(git("--deleted"));
@@ -56,7 +59,7 @@ function insideRepository(dir) {
 export function ignoredFolders(root, dirs) {
   if (!dirs.length) return [];
   try {
-    const out = execFileSync("git", ["check-ignore", "--no-index", "-z", "--stdin"], { cwd: root, input: dirs.map((d) => `${d}/\0`).join(""), encoding: "utf8", stdio: ["pipe", "pipe", "ignore"] });
+    const out = execFileSync("git", [...SHARED, "check-ignore", "--no-index", "-z", "--stdin"], { cwd: root, input: dirs.map((d) => `${d}/\0`).join(""), encoding: "utf8", stdio: ["pipe", "pipe", "ignore"] });
     return out.split("\0").filter(Boolean).map((d) => d.replace(/\/$/, ""));
   } catch (e) {
     if (e.status === 1) return []; // none of them

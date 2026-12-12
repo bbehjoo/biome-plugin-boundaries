@@ -98,6 +98,16 @@ test("a config that needs Node is refused, because Biome could not load it", () 
   assert.equal(ok.status, 0, ok.stderr);
 });
 
+test("a personal global ignore file does not change what sync writes", () => {
+  const dir = setup("layered", "sync-global-ignore");
+  const first = sync(dir);
+  assert.equal(first.status, 0, first.stderr);
+  const excludes = path.join(dir, "..", "global-excludes");
+  writeFileSync(excludes, "src/domain/\n");
+  const r = spawnSync(process.execPath, [path.join(repo, "bin/biome-boundaries.js"), "sync", "--check"], { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.excludesFile", GIT_CONFIG_VALUE_0: excludes } });
+  assert.equal(r.status, 0, r.stderr);
+});
+
 test("a file it did not write is left alone", () => {
   const dir = setup("layered", "sync-mine");
   writeFileSync(path.join(dir, "boundaries.generated.mjs"), "export const mine = 1;\n");

@@ -59,7 +59,7 @@ async function load(file) {
 }
 
 /** Stop on a layer that can never apply: usually a typo, and it would look like a clean result. */
-function count(compiled, config, files, all) {
+function count(compiled, config, files, all, root) {
   const counts = new Map(compiled.layers.map((l) => [l.name, 0]));
   let none = 0;
   for (const f of files) {
@@ -75,19 +75,29 @@ function count(compiled, config, files, all) {
     for (const g of dead) problems.push(`Layer "${layer.name}": no file matches "${g.glob}".`);
     if (!dead.length && !all.some((f) => layerOf(compiled, f)?.name === layer.name)) problems.push(`Layer "${layer.name}": every file it matches already belongs to a layer above it.`);
   }
+  const aliasNotes = [];
+  const ignored = [];
   for (const [key, targets] of Object.entries(config.aliases ?? {})) {
-    const starts = [targets].flat().map((t) => String(t).replace(/^\.\//, "").split("*")[0]);
-    if (!starts.some((start) => files.some((f) => f.startsWith(start)))) problems.push(`Alias "${key}": no file lies under "${[targets].flat().join('", "')}".`);
+    const starts = [targets].flat().map((t) => t.replace(/^\.\//, "").split("*")[0]);
+    if (starts.some((start) => all.some((f) => f.startsWith(start)))) continue;
+    const named = `Alias "${key}": no file that git lists lies under "${[targets].flat().join('", "')}"`;
+    // A folder that git ignores, such as generated code: its imports are placed in a layer by their path alone.
+    const present = starts.filter((start) => existsSync(path.join(root, start)));
+    // Then sync succeeds only where the folder is there, so the generated file is the same on every machine.
+    ignored.push(...present.filter((start) => start.endsWith("/")).map((start) => start.slice(0, -1)));
+    if (present.length) aliasNotes.push(`note: ${named}, so imports through it are placed in a layer by their path alone.`);
+    else problems.push(`${named}, and the path does not exist. If its files are generated, generate them first.`);
   }
-  if (problems.length) throw new Problem(`${problems.join("\n")}\nFix the config, or set allowEmpty: true on a layer that has no files yet.`);
-  const notes = [];
+  const layerProblem = problems.some((p) => p.startsWith("Layer"));
+  if (problems.length) throw new Problem(`${problems.join("\n")}\nFix the config${layerProblem ? ", or set allowEmpty: true on a layer that has no files yet" : ""}.`);
+  const notes = aliasNotes;
   for (const layer of compiled.layers) {
     for (const { glob } of layer.globs.filter((g) => /\/\*$/.test(g.glob))) {
       const below = files.filter((f) => f.startsWith(glob.slice(0, -1)) && !layerOf(compiled, f)).length;
       if (below) notes.push(`note: "${glob}" does not reach ${below} file${below > 1 ? "s" : ""} in folders below it, which are in no layer. Use "${glob}*" to include them.`);
     }
   }
-  return { counts, none, notes };
+  return { counts, none, notes, ignored };
 }
 
 async function main(argv) {
@@ -105,7 +115,8 @@ async function main(argv) {
   const all = listFiles(root, warn);
   const data = scan(root, { warn, files: all });
   compiled = compile(config, data);
-  const { counts, none, notes } = count(compiled, config, data.files.filter((f) => /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/.test(f)), all.filter((f) => !f.endsWith(OUT)));
+  const { counts, none, notes, ignored } = count(compiled, config, data.files.filter((f) => /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/.test(f)), all.filter((f) => !f.endsWith(OUT)), root);
+  data.folders = [...new Set([...data.folders, ...ignored])].sort();
 
   const text = `${HEADER}
 // Run it again when files, tsconfig paths or workspace packages change.

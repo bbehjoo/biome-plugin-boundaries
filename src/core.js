@@ -31,7 +31,7 @@ export function cleanGlob(glob, where) {
   if (glob.startsWith("!")) throw bad("starts with \"!\", which is not supported. Put a more specific layer first instead");
   if (/(^|\/)\.\.(\/|$)/.test(glob)) throw bad('has "..". Set "root" to a folder above instead');
   const g = glob.replace(/^(?:\.\/)+/, "").replace(/\/$/, "/**");
-  // A plain folder name means everything in it.
+  // A plain folder name means everything in it. One with a dot, such as "src/v1.2" or ".storybook", may be a folder or a file.
   return /[*?{]/.test(g) || /\.[^/]+$/.test(g) ? g : `${g}/**`;
 }
 
@@ -81,10 +81,11 @@ function compileGlob(raw, where, isolate) {
     if (last < 0) throw new Error(`boundaries: ${where}: isolate needs a glob with one folder per part, such as "src/features/*/**", not "${raw}"`);
     instance = new RegExp(`^(${globSource(parts.slice(0, last + 1).join("/"))})/`);
   }
+  const plain = !/[*?{]/.test(g);
   return {
     glob: raw,
     folder, // the file's own name and extension make no difference
-    test: prefix === undefined ? (p) => re.test(p) : (p) => p.startsWith(prefix) && p.length > prefix.length,
+    test: plain ? (p) => p === g || p.startsWith(`${g}/`) : prefix === undefined ? (p) => re.test(p) : (p) => p.startsWith(prefix) && p.length > prefix.length,
     instance: (file) => instance?.exec(file)?.[1],
   };
 }
@@ -108,6 +109,9 @@ export function compile(config, project = {}) {
   if (config.rules !== undefined && !Array.isArray(config.rules)) throw new Error("boundaries: rules must be a list, such as [{ from: \"app\", allow: \"shared\" }]");
   if (config.callees !== undefined && !strings(config.callees)) throw new Error('boundaries: callees must be a list of names, such as ["jest.mock"]');
   if (config.external !== undefined && typeof config.external !== "string" && !strings(config.external)) throw new Error('boundaries: external must be a glob or a list of globs, such as ["$app/**"]');
+  for (const [key, value] of Object.entries(plain(config.aliases) ? config.aliases : {})) {
+    if (typeof value !== "string" && !strings(value)) throw new Error(`boundaries: aliases: "${key}" must lead to a path or a list of paths, such as "src/*"`);
+  }
   if (config.aliases !== undefined && !plain(config.aliases)) throw new Error('boundaries: aliases must be an object, such as { "@/*": "src/*" }');
   if (config.message !== undefined && typeof config.message !== "string") throw new Error("boundaries: message must be text");
   const layers = [];
@@ -166,6 +170,7 @@ export function compile(config, project = {}) {
     external: list(config.external).map((g) => globToRegExp(g)),
     packages: Object.fromEntries(Object.entries(project.packages ?? {}).map(([name, p]) => [name, { dir: p.dir, elsewhere: p.elsewhere, here: p.here ?? [], exports: Object.entries(p.exports ?? {}).map(splitStar) }])),
     files: new Set(project.files),
+    folders: project.folders ?? [], // folders that hold only pictures, styles and other files that are not code
     anyCase: false, // set for a Windows drive, where Src/A.ts and src/a.ts are one file
     layerCache: new Map(),
     pathCache: new Map(),
@@ -235,7 +240,8 @@ export function targets(c, fromFile, spec) {
   const around = (s) => s.dir === "" || fromFile.startsWith(`${s.dir}/`);
   const scope = c.scopes.find(around);
   const hit = scope && matchAlias(scope.paths, spec);
-  if (hit) out.push({ paths: known(hit.paths), sure: hit.key !== "*", alias: hit });
+  // TypeScript looks in node_modules when a tsconfig path finds no file. Vite's aliases, given in the config, do not.
+  if (hit) out.push({ paths: known(hit.paths), sure: hit.key !== "*", alias: hit, fallback: true });
   const own = spec[0] === "#" && matchAlias(c.imports.find(around)?.entries ?? [], spec);
   if (own) out.push({ paths: known(own.paths), sure: true, alias: own });
   if (spec[0] === "/" && !out.length) {
@@ -274,7 +280,8 @@ function ownPackage(c, name, fromFile) {
 function alive(c, alias) {
   if (!c.aliveCache.has(alias.entry)) {
     const starts = alias.entry.targets.map((t) => join("", t.split("*")[0].replace(/[^/]*$/, "")));
-    c.aliveCache.set(alias.entry, starts.some((start) => start !== undefined && (start === "" || [...c.files].some((f) => f.startsWith(`${start}/`)))));
+    const under = (start) => start === "" || [...c.files].some((f) => f.startsWith(`${start}/`)) || c.folders.some((d) => d === start || d.startsWith(`${start}/`));
+    c.aliveCache.set(alias.entry, starts.some((start) => start !== undefined && under(start)));
   }
   return c.aliveCache.get(alias.entry);
 }
@@ -291,11 +298,15 @@ const BUILTIN = new Set(
 );
 
 /** Known to be somebody else's: a declared dependency, a module of the runtime, a URL, or listed as external. */
-function isExternal(c, spec, fromFile) {
+/** A dependency in some package.json, and not the project's own package of that name for this file. */
+function declared(c, spec, fromFile) {
   const parts = spec.split("/");
   const name = spec[0] === "@" ? parts.slice(0, 2).join("/") : parts[0];
-  const declared = c.dependencies.has(name) && !ownPackage(c, name, fromFile);
-  return /^[a-z][a-z0-9+.-]*:/i.test(spec) || spec[0] === "/" || BUILTIN.has(spec) || declared || c.external.some((re) => re.test(spec));
+  return c.dependencies.has(name) && !ownPackage(c, name, fromFile);
+}
+
+function isExternal(c, spec, fromFile) {
+  return /^[a-z][a-z0-9+.-]*:/i.test(spec) || spec[0] === "/" || BUILTIN.has(spec) || declared(c, spec, fromFile) || c.external.some((re) => re.test(spec));
 }
 
 /**
@@ -321,6 +332,8 @@ function trace(c, fromFile, spec) {
     }
   }
   const guess = places.find((place) => place.sure);
+  // "@acme/*" in tsconfig and the npm package @acme/design-system: no file of ours, so it is the package.
+  if (guess?.fallback && declared(c, bare, fromFile)) return [];
   const layers = guess ? guess.paths.map((p) => firstLayer(c, p)).filter(Boolean) : [];
   // Nothing to miss in a workspace package that no layer reaches into.
   if (guess?.pkg && !layers.length && !layered(c, guess.pkg)) return layers;
@@ -340,10 +353,11 @@ function firstLayer(c, path) {
 export function verdict(c, from, to, kind) {
   const same = from.name === to.name;
   if (same && !(from.isolate && from.instance !== to.instance)) return undefined;
-  // Two folders of one isolated layer stay apart whatever the default is. Only a rule that allows them joins them.
+  // Two folders of one isolated layer stay apart whatever the default is. Only a rule that names the layer in both "from" and
+  // "allow" joins them: { from: "*", allow: "entities" } is meant for the other layers.
   let allowed = !same && c.fallback === "allow";
   let by;
-  const has = (names, n) => names.includes(n) || names.includes("*");
+  const has = (names, n) => names.includes(n) || (!same && names.includes("*"));
   for (const r of c.rules) {
     if (!has(r.from, from.name) || (r.kind && r.kind !== kind)) continue;
     if (has(r.deny, to.name)) {

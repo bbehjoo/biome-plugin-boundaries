@@ -28,6 +28,13 @@ function unquote(s) {
   return inner;
 }
 
+/** The text without parentheses around it: import(("./x")). */
+function bare(text) {
+  let t = String(text ?? "").trim();
+  while (t[0] === "(" && t.at(-1) === ")") t = t.slice(1, -1).trim();
+  return t;
+}
+
 /** True when every named specifier is marked `type`: import { type A, type B } from "x". */
 function allInlineTypes(specifiers) {
   const items = [...(specifiers ?? [])];
@@ -62,7 +69,7 @@ function read(node, callees) {
     case "TS_IMPORT_TYPE": {
       // Not need(): a half-typed "type T = import" has no arguments yet.
       const arg = node.arguments?.argument;
-      return arg && [arg, unquote(arg.text), "type"];
+      return arg && [arg, unquote(bare(arg.text)), "type"];
     }
     case "JS_CALL_EXPRESSION":
       // Without spaces, so that a call broken over two lines still counts.
@@ -70,7 +77,7 @@ function read(node, callees) {
     // falls through
     case "JS_IMPORT_CALL_EXPRESSION": {
       const arg = need(need(node.arguments, "arguments").args, "args")[0];
-      return arg && [arg, unquote(arg.text), "value"];
+      return arg && [arg, unquote(bare(arg.text)), "value"];
     }
   }
 }

@@ -245,7 +245,7 @@ test("a nested folder keeps the aliases of the root", () => {
 });
 
 test("aliases that lead nowhere", () => {
-  refused("dead-alias", `{ ${LAYERS}, aliases: { "@/*": "scr/*" } }`, /Alias "@\/\*": no file lies under "scr\/\*"/);
+  refused("dead-alias", `{ ${LAYERS}, aliases: { "@/*": "scr/*" } }`, /Alias "@\/\*": no file that git lists lies under "scr\/\*", and the path does not exist/);
   const r = check(tiny("dead-paths", `{ ${LAYERS} }`, `import "@/infra/db";\nimport "#app/infra/db.js";\nimport "$lib/x";\n`, { "tsconfig.json": { extends: "./.svelte-kit/tsconfig.json", compilerOptions: { paths: { "@/*": ["./scr/*"] } } }, "package.json": { imports: { "#app/*": "./dist/*" } } }));
   assert.deepEqual(untraced(r), ["@/infra/db", "#app/infra/db.js", "$lib/x"]);
 });
@@ -332,6 +332,48 @@ test("a package is seen from every folder that asks for it, and from folders tha
     ["peer-range-is-not-an-asker", { ...db(""), ...use("apps/a", "file:../../packages/db"), ...use("apps/plugin", ""), "apps/plugin/package.json": { peerDependencies: { "@acme/db": "^1.0.0" } } }, ["apps/a/x.ts", "apps/plugin/x.ts"]],
     ["nearest-asker-decides", { ...db("webapp/"), "webapp/package.json": { workspaces: ["packages/*", "apps/*"] }, ...use("webapp/apps/a", "*"), ...use("e2e", "1.0.0"), ...use("e2e/local", "file:../../webapp/packages/db") }, ["e2e/local/x.ts", "webapp/apps/a/x.ts"]],
   ]) assert.deepEqual(check(tiny(name, config, undefined, tree)).found.map((d) => d.file).sort(), files, name);
+});
+
+test("a tsconfig path that finds no file leaves a package of that name to npm", () => {
+  const tree = {
+    "tsconfig.json": { compilerOptions: { paths: { "@acme/*": ["libs/*/src/index.ts"], "utils/*": ["libs/utils/src/*"] } } },
+    "package.json": { dependencies: { "@acme/design-system": "1.0.0", utils: "1.0.0" } },
+    "libs/domain/src/index.ts": `import "@acme/design-system";\nimport "utils/strings";\nimport "@acme/ui";\nimport "@acme/nothing";\n`,
+    "libs/ui/src/index.ts": "",
+  };
+  const r = check(tiny("alias-npm-name", `{ layers: { libs: { files: "libs/*/**", isolate: true } } }`, undefined, tree));
+  assert.deepEqual(r.found.map((d) => `${d.line} ${d.message.slice(0, 24)}`), ['3 Layer "libs" (libs/domai', '4 Layer "libs" (libs/domai']);
+});
+
+test('"*" in a rule does not join the folders of an isolated layer', () => {
+  const tree = { "src/entities/user/a.ts": `import "../post/b";\n`, "src/entities/post/b.ts": "", "src/features/x/a.ts": `import "../y/b";\n`, "src/features/y/b.ts": "", "src/app/a.ts": "" };
+  const layers = `layers: { entities: { files: "src/entities/*/**", isolate: true }, features: { files: "src/features/*/**", isolate: true }, app: "src/app/**" }`;
+  const files = (rules) => check(tiny(`star-${rules.length}`, `{ ${layers}, rules: ${rules} }`, undefined, tree)).found.map((d) => d.file);
+  assert.deepEqual(files(`[{ from: "*", allow: "entities" }, { from: "features", allow: "*", deny: "app" }]`), ["src/entities/user/a.ts", "src/features/x/a.ts"]);
+  assert.deepEqual(files(`[{ from: "entities", allow: "entities" }]`), ["src/features/x/a.ts"]);
+});
+
+test("aliases to pictures, styles and generated code", () => {
+  const tree = { "src/assets/logo.svg": "<svg/>", "src/theme.css": "", ".gitignore": "src/generated/\n", "src/generated/client.ts": "" };
+  const source = `import "@assets/logo.svg";\nimport "@theme";\nimport "@gen/client";\n`;
+  const aliases = `aliases: { "@assets/*": "src/assets/*", "@theme": "src/theme.css", "@gen/*": "src/generated/*" }`;
+  const quiet = tiny("alias-assets", `{ ${LAYERS}, ${aliases} }`, source, tree);
+  assert.match(sync(quiet).stderr, /note: Alias "@gen\/\*": no file that git lists/);
+  assert.deepEqual(check(quiet).found, []);
+  // With layers of their own, the same imports are checked.
+  const layered = `{ ${LAYERS.slice(0, -2)}, assets: "src/assets", gen: { files: "src/generated/**", allowEmpty: true } }, ${aliases} }`;
+  assert.deepEqual(at(check(tiny("alias-assets-layered", layered, source, tree))), ["1", "3"]);
+});
+
+test("a folder name with a dot in it", () => {
+  const tree = { "src/v1.2/a.ts": "", ".storybook/main.ts": "" };
+  const r = check(tiny("dotted", `{ layers: { domain: "src/domain", v12: "src/v1.2", storybook: ".storybook" } }`, `import "../v1.2/a";\n`, tree));
+  assert.deepEqual(at(r), ["1"]);
+});
+
+test("parentheses around the path, and an alias that is not a path", () => {
+  assert.deepEqual(at(check(tiny("parens", `{ ${LAYERS} }`, `import(("../infra/db"));\nrequire( ("../infra/db") );\n`))), ["1", "2"]);
+  refused("alias-number", `{ ${LAYERS}, aliases: { "@/*": ["src/*", 5] } }`, /"@\/\*" must lead to a path/);
 });
 
 test("a fixture's own workspace does not take over a dependency of the project", () => {

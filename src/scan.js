@@ -303,6 +303,7 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
   // Where a bare name like "images/logo.png" can be a file of the project, the other kinds of file are needed as well.
   const open = [...scopes.values()].flatMap((s) => [s.baseUrl, ...(s.paths["*"] ?? []).map((t) => t.split("*")[0].replace(/\/$/, ""))]).filter((d) => d !== undefined && !d.startsWith(".."));
   const asset = (f) => open.some((d) => d === "" || f.startsWith(`${d}/`));
+  const codeFolders = new Set(files.filter((f) => SOURCE.test(f)).map(dirOf));
   return {
     // A nested scope with no paths of its own still blocks the parent's, as in TypeScript, so keep it.
     scopes: [...scopes.values()].filter((s) => s.dir !== "" || Object.keys(s.paths).length || s.baseUrl !== undefined),
@@ -312,6 +313,8 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
     dependencies: [...dependencies].filter((name) => !Object.hasOwn(packages, name) || packages[name].elsewhere).sort(),
     // Without the generated file, or writing it would make it out of date.
     files: files.filter((f) => (SOURCE.test(f) || asset(f)) && path.posix.basename(f) !== GENERATED),
+    // An alias may lead to a folder of pictures or styles, which the list above leaves out.
+    folders: [...new Set(files.filter((f) => !SOURCE.test(f)).map(dirOf))].filter((d) => d && !codeFolders.has(d)).sort(),
   };
 }
 

@@ -75,12 +75,12 @@ a typo in a folder name would otherwise switch a rule off without anyone noticin
 | `layers.*.isolate` | `true` keeps the folders of one layer apart: `features/cart` may not import `features/pay`. |
 | `layers.*.allowEmpty` | `true` accepts a layer that has no files yet. |
 | `rules` | `{ from, allow, deny, kind, message }`. `"*"` means every layer. Later rules win. In one rule `deny` beats `allow`. `kind: "type"` or `"value"` limits a rule to that kind of import. |
-| `default` | `"deny"` (default) or `"allow"`, for pairs no rule mentions. Imports inside one layer are always fine. With `isolate`, its folders stay apart whatever the default is, until a rule lets the layer import itself. |
+| `default` | `"deny"` (default) or `"allow"`, for pairs no rule mentions. Imports inside one layer are always fine. With `isolate`, its folders stay apart whatever the default is, until a rule names that layer in both `from` and `allow`. `"*"` does not count. |
 | `typeImports` | `"check"` (default) or `"ignore"`. |
-| `aliases` | Aliases that are not in tsconfig, such as Vite's: `{ "@/*": "src/*" }`. |
+| `aliases` | Aliases that are not in tsconfig, such as Vite's: `{ "@/*": "src/*" }`. They may lead to pictures, styles, or code that git ignores. |
 | `external` | Globs for imports that are not part of this project and not in package.json, such as `["$app/**", "@theme/**"]`. |
 | `callees` | Other calls treated as imports, besides `require`. For example `["jest.mock"]`. |
-| `severity` | `"error"` (default), `"warning"`, `"information"` or `"hint"`. |
+| `severity` | `"error"` (default), `"warning"`, `"information"` or `"hint"`. Biome's command line does not print hints; editors show them. |
 | `root` | The project folder, relative to the config. Default `"."`. |
 | `message` | Text added to each report of a forbidden import. A rule's own `message` takes its place. |
 
@@ -116,7 +116,9 @@ Svelte file only the first script block is checked, and in an Astro file only th
 - **Without git,** `sync` lists every file, the ignored ones too, and says so. Its output then differs from one written where git runs, so
   `sync --check` fails on one of the two machines.
 - **Files that git ignores,** such as generated code, are not in the list, so their layer is guessed from the path in the import. With
-  layers made of file patterns, such as `src/ui/**/*.tsx`, that guess can be wrong either way. Folder layers are not affected.
+  layers made of file patterns, such as `src/ui/**/*.tsx`, that guess can be wrong either way. Folder layers are not affected. Reached
+  through `baseUrl` alone, as `import "generated/client"`, such a file is reported as untraceable: add its folder to `aliases`, such as
+  `{ "generated/*": "src/generated/*" }`, and run `sync` after the code is generated.
 - **A package of yours that is also on npm:** a folder outside its workspace whose package.json asks for a published version gets the
   published one, so its imports of that name are not checked. A folder that asks with `file:`, `link:` or `workspace:` gets yours.
 - **Two packages of one name,** as in two workspaces side by side that each have a `utils`: only the one nearer the top is known.

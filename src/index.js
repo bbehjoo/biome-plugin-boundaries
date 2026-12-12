@@ -57,27 +57,27 @@ function need(value, field) {
   return value;
 }
 
-/** [node to highlight, specifier, "value" | "type"] or undefined. */
+/** [node to highlight, specifier, "value" | "type", "import" | "require"] or undefined. */
 function read(node, callees) {
   switch (node.kind) {
     case "JS_MODULE_SOURCE": {
       const parent = need(node.parent, "parent");
       if (parent.kind === "TS_EXTERNAL_MODULE_DECLARATION") return undefined; // declare module "x" {}
       const clause = parent.kind === "TS_EXTERNAL_MODULE_REFERENCE" ? parent.parent : parent; // import a = require("x")
-      return [node, unquote(need(node.text, "text")), kindOf(clause ?? parent)];
+      return [node, unquote(need(node.text, "text")), kindOf(clause ?? parent), parent.kind === "TS_EXTERNAL_MODULE_REFERENCE" ? "require" : "import"];
     }
     case "TS_IMPORT_TYPE": {
       // Not need(): a half-typed "type T = import" has no arguments yet.
       const arg = node.arguments?.argument;
-      return arg && [arg, unquote(bare(arg.text)), "type"];
+      return arg && [arg, unquote(bare(arg.text)), "type", "import"];
     }
     case "JS_CALL_EXPRESSION":
-      // Without spaces, so that a call broken over two lines still counts.
-      if (!callees.includes(String(need(node.callee, "callee").text).replace(/\s+/g, ""))) return undefined;
-    // falls through
     case "JS_IMPORT_CALL_EXPRESSION": {
+      // Without spaces, so that a call broken over two lines still counts.
+      if (node.kind === "JS_CALL_EXPRESSION" && !callees.includes(String(need(node.callee, "callee").text).replace(/\s+/g, ""))) return undefined;
       const arg = need(need(node.arguments, "arguments").args, "args")[0];
-      return arg && [arg, unquote(bare(arg.text)), "value"];
+      // require() and calls like jest.mock() resolve as require does.
+      return arg && [arg, unquote(bare(arg.text)), "value", node.kind === "JS_CALL_EXPRESSION" ? "require" : "import"];
     }
   }
 }
@@ -102,9 +102,9 @@ export function boundaries(config, project) {
         if (file !== undefined && root[1] === ":") file = listed(compiled, file);
       }
       if (file === undefined) return;
-      const message = check(compiled, file, found[1], found[2]);
+      const message = check(compiled, file, found[1], found[2], found[3]);
       if (message) return registerDiagnostic(found[0], compiled.severity, message);
-      const gap = unseen(compiled, file, found[1], found[2]);
+      const gap = unseen(compiled, file, found[1], found[2], found[3]);
       if (gap) registerDiagnostic(found[0], compiled.severity, gap);
     },
   });

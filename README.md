@@ -120,7 +120,8 @@ Svelte file only the first script block is checked, and in an Astro file only th
 - **Without git,** `sync` lists every file, the ignored ones too, and says so. Its output then differs from one written where git runs, so
   `sync --check` fails on one of the two machines.
 - **Files that git ignores,** such as generated code, are not in the list, so their layer is guessed from the path in the import. With
-  layers made of file patterns, such as `src/ui/**/*.tsx`, that guess can be wrong either way. Folder layers are not affected. Reached
+  layers made of file patterns, such as `src/ui/**/*.tsx`, that guess can be wrong either way. With folder layers, a name with a dot,
+  such as `../schema.generated`, is taken for a file, and one without, such as `../generated`, may be a file or a folder. Reached
   through `baseUrl` alone, as `import "generated/client"`, such a file is reported as untraceable: add its folder to `aliases`, such as
   `{ "generated/*": "src/generated/*" }`, and run `sync` after the code is generated.
 - **A package of yours that is also on npm:** a folder outside its workspace whose package.json asks for a published version gets the
@@ -130,8 +131,8 @@ Svelte file only the first script block is checked, and in an Astro file only th
   Ignore rules count only from the repository's own `.gitignore` files, not a personal global one.
 - **A tsconfig path whose fixed part is also an npm package,** such as `"config/*"` next to the `config` package: an import through it
   to a file git ignores is taken for the package and not checked.
-- **Package `exports`** are read as TypeScript reads them: conditions in the package's own order, counting `types`, `import`, `require`,
-  `node` and `default`, plus any in tsconfig's `customConditions`. A bundler that also reads `development` or `browser` may pick another file.
+- **Package `exports`** are read as TypeScript reads them: conditions in the package's own order, counting `types`, `import` (or `require`
+  for `require()` and `import x = require()`), `node` and `default`, plus any in tsconfig's `customConditions`. A bundler that also reads `development` or `browser` may pick another file.
 - **Other workspace tools,** such as Rush, are not read. Their packages pass as npm packages. Name them in `aliases` to have them checked.
 - **Letter case:** on Windows a path or an import in another case than on disk is matched anyway. On macOS it is not, so `biome check SRC`
   there may match no layer.

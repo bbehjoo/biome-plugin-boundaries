@@ -305,9 +305,14 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
       const rest = /^\.\/[^/]+\/(?:(?:esm|cjs|es|types|node|browser)\/)?(.+?)(?:\.d)?\.[cm]?[jt]sx?$/.exec(p)?.[1];
       return rest && !rest.includes("*") ? ["./src/", "./lib/", "./"].flatMap((d) => candidates(d + rest)).find((f) => has.has(at(f))) : undefined;
     };
+    // import and export take the "import" condition, require() and import x = require() the "require" one.
+    const forImport = active.filter((c) => c !== "require");
+    const forRequire = active.filter((c) => c !== "import");
     for (const [key, value] of Object.entries(table)) {
-      const target = pick(value, exists, active) ?? pick(value, (p) => source(p), active) ?? (key === "." ? ["source", "types", "module", "main"].map((k) => dotted(pkg[k])).find((p) => p && (exists(p) || source(p))) : undefined);
-      if (target) (entry.exports ??= {})[key] = at(exists(target) ? target : source(target));
+      const choose = (conditions) => pick(value, exists, conditions) ?? pick(value, (p) => source(p), conditions) ?? (key === "." ? ["source", "types", "module", "main"].map((k) => dotted(pkg[k])).find((p) => p && (exists(p) || source(p))) : undefined);
+      const [target, required] = [choose(forImport), choose(forRequire)].map((t) => t && at(exists(t) ? t : source(t)));
+      if (target) (entry.exports ??= {})[key] = target;
+      if (required && required !== target) (entry.requires ??= {})[key] = required;
     }
     // Two packages of one name: a test fixture is usually deeper than the real one.
     const before = packages[pkg.name];

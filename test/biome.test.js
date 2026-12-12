@@ -402,6 +402,23 @@ test("a file that git ignores is not taken for a folder", () => {
   assert.deepEqual(r.found.map((d) => `${d.file}:${d.line}`), ["src/features/cart/index.ts:2"]);
 });
 
+test("an ignored folder imported by its bare name is still checked", () => {
+  const tree = { ".gitignore": "src/generated/\n", "src/generated/index.ts": "", "src/ui/button.ts": `import "../generated";\n` };
+  const r = check(tiny("ignored-folder", `{ layers: { ui: "src/ui", generated: { files: "src/generated", allowEmpty: true }, domain: "src/domain", infra: "src/infra" }, rules: [{ from: "domain", allow: "infra" }] }`, undefined, tree));
+  assert.deepEqual(r.found.map((d) => `${d.file}:${d.line}`), ["src/ui/button.ts:1"]);
+});
+
+test("require() and import x = require() take the require condition", () => {
+  const tree = {
+    "package.json": { name: "root", private: true, workspaces: ["packages/*"] },
+    "packages/lib/package.json": { name: "@ws/lib", exports: { ".": { import: "./src/esm.ts", require: "./src/cjs.ts" } } },
+    "packages/lib/src/esm.ts": "", "packages/lib/src/cjs.ts": "",
+    "src/app.ts": `import a = require("@ws/lib");\nconst b = require("@ws/lib");\nimport c from "@ws/lib";\nconst d = import("@ws/lib");\n`,
+  };
+  const r = check(tiny("require-condition", `{ layers: { esm: "packages/lib/src/esm.ts", cjs: "packages/lib/src/cjs.ts", app: "src/*.ts", domain: "src/domain", infra: "src/infra" }, rules: [{ from: "app", allow: "esm" }, { from: "domain", allow: "infra" }] }`, undefined, tree));
+  assert.deepEqual(r.found.map((d) => `${d.file}:${d.line}`), ["src/app.ts:1", "src/app.ts:2"]);
+});
+
 test("export conditions are taken in the package's own order, as TypeScript does", () => {
   const tree = {
     "package.json": { name: "root", private: true, workspaces: ["packages/*"] },

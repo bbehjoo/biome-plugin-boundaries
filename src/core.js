@@ -170,7 +170,7 @@ export function compile(config, project = {}) {
     imports: (project.imports ?? []).map((s) => ({ dir: s.dir, entries: Object.entries(s.imports).map(splitStar) })).sort((a, b) => b.dir.length - a.dir.length),
     dependencies: new Set(project.dependencies),
     external: list(config.external).map((g) => globToRegExp(g)),
-    packages: Object.fromEntries(Object.entries(project.packages ?? {}).map(([name, p]) => [name, { dir: p.dir, elsewhere: p.elsewhere, here: p.here ?? [], exports: Object.entries(p.exports ?? {}).map(splitStar) }])),
+    packages: Object.fromEntries(Object.entries(project.packages ?? {}).map(([name, p]) => [name, { dir: p.dir, elsewhere: p.elsewhere, here: p.here ?? [], requires: Object.entries(p.requires ?? {}).map(splitStar), exports: Object.entries(p.exports ?? {}).map(splitStar) }])),
     files: new Set(project.files),
     folders: project.folders ?? [], // folders that hold only pictures, styles and other files that are not code
     shadowed: project.shadowed ?? {},
@@ -237,7 +237,7 @@ function matchAlias(entries, spec) {
  * Where a specifier may point, in the order to try. `sure` is false when the same text could also be an npm package,
  * so that only a file that really exists counts.
  */
-export function targets(c, fromFile, spec) {
+export function targets(c, fromFile, spec, form = "import") {
   const at = (p) => join("", p);
   const known = (paths) => paths.map(at).filter((p) => p !== undefined);
   if (/^\.\.?(?:\/|$)/.test(spec)) {
@@ -265,7 +265,8 @@ export function targets(c, fromFile, spec) {
   const pkg = ownPackage(c, name, fromFile);
   if (pkg) {
     const sub = spec.slice(name.length + 1);
-    const exported = matchAlias(pkg.exports, sub ? `./${sub}` : ".");
+    const key = sub ? `./${sub}` : ".";
+    const exported = (form === "require" && matchAlias(pkg.requires, key)) || matchAlias(pkg.exports, key);
     if (exported) out.push({ paths: known(exported.paths), sure: true });
     else out.push({ paths: known(sub ? [`${pkg.dir}/${sub}`, `${pkg.dir}/src/${sub}`] : [`${pkg.dir}/src/index`, `${pkg.dir}/index`]), sure: true, pkg });
   }
@@ -346,15 +347,15 @@ function isExternal(c, spec, fromFile) {
  * The layers an import may reach. One, when the file is in the list that sync wrote. Otherwise, for a file made since
  * or one git ignores, every place it could be, so that a forbidden one is not missed.
  */
-export function resolveLayers(c, fromFile, spec) {
-  return trace(c, fromFile, spec) ?? [];
+export function resolveLayers(c, fromFile, spec, form) {
+  return trace(c, fromFile, spec, form) ?? [];
 }
 
 /** The same, or undefined when nothing tells where the import leads. */
-function trace(c, fromFile, spec) {
+function trace(c, fromFile, spec, form) {
   // "./a.svg?url" and "css-loader!./a.css", but keep "#internal".
   const bare = spec.slice(spec.lastIndexOf("!") + 1).replace(/(?!^)[?#].*$/, "");
-  const places = targets(c, fromFile, bare);
+  const places = targets(c, fromFile, bare, form);
   for (const { paths } of places) {
     for (const p of paths) {
       for (const file of candidates(p)) {
@@ -389,8 +390,9 @@ function isFolder(c, path) {
 function firstLayer(c, path) {
   if (!c.pathCache.has(path)) {
     const base = path.replace(/\/$/, "");
-    // A file that git ignores is guessed to be a file, unless the path ends in "/" or sync saw a folder there.
-    const one = path.endsWith("/") || isFolder(c, base) ? [`${base}/index.ts`] : [`${base}.ts`];
+    // Not in the list, so git ignores it. "../graphql.generated" names a file, "../generated" may name a folder, and "../x/" does.
+    const folder = path.endsWith("/") || isFolder(c, base);
+    const one = folder ? [`${base}/index.ts`] : /\.[^/.]+$/.test(base) ? [`${base}.ts`] : [`${base}.ts`, `${base}/index.ts`];
     c.pathCache.set(path, find(c, ASSET.test(base) ? [base] : candidates(path), one));
   }
   return c.pathCache.get(path);
@@ -419,12 +421,12 @@ export function verdict(c, from, to, kind) {
 }
 
 /** Message for a forbidden import, or undefined. `file` is relative to the root. */
-export function check(c, file, spec, kind) {
+export function check(c, file, spec, kind, form) {
   if (kind === "type" && c.typeImports === "ignore") return undefined;
   const from = layerOf(c, file);
   if (!from) return undefined;
   let first;
-  for (const layer of resolveLayers(c, file, spec)) {
+  for (const layer of resolveLayers(c, file, spec, form)) {
     const v = verdict(c, from, layer, kind);
     if (v) {
       first = { v, layer };
@@ -443,9 +445,9 @@ export function check(c, file, spec, kind) {
  * A message when nothing tells where an import leads: no file, no layer and no declared dependency. Passing it in
  * silence would look like a clean result.
  */
-export function unseen(c, file, spec, kind) {
+export function unseen(c, file, spec, kind, form) {
   if (kind === "type" && c.typeImports === "ignore") return undefined;
-  if (!layerOf(c, file) || trace(c, file, spec)) return undefined;
+  if (!layerOf(c, file) || trace(c, file, spec, form)) return undefined;
   return `Boundaries cannot tell where "${spec}" leads, so it was not checked. If it is part of this project, add it to "aliases" in the config. If not, add it to "external", or to the dependencies in package.json. Then run "npx biome-boundaries sync".`;
 }
 

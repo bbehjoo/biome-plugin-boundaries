@@ -141,10 +141,9 @@ function pick(value, exists) {
 }
 
 /**
- * Says whether a folder is one of the project's own packages, and for which files: the answer is the folder whose files can import it
- * by name, "" for all. Packages are listed in "workspaces", pnpm-workspace.yaml or lerna.json, which need not be at the top, or named by a
- * dependency on a folder or on "workspace:". Any other package.json is a fixture or an example, even if it is called "react". A fixture
- * with workspaces of its own has packages too, but only for the files inside it.
+ * Says whether a folder is one of the project's own packages, and where it belongs: the folders that list it or ask for it, "" for the
+ * whole project. Packages are listed in "workspaces", pnpm-workspace.yaml or lerna.json, which need not be at the top, or named by a
+ * dependency on a folder or on "workspace:". Any other package.json is a fixture or an example, even if it is called "react".
  */
 function localPackages(root, files, read) {
   const groups = [];
@@ -183,9 +182,9 @@ function localPackages(root, files, read) {
       const below = g.dir ? dir.slice(g.dir.length + 1) : dir;
       return g.inside.some((re) => re.test(below)) && !g.outside.some((re) => re.test(below));
     };
-    // The widest one: the folder that holds both the package and whoever asked for it.
-    const scopes = [...(linked.get(dir) ?? []), ...(named.get(name) ?? []).map((from) => shared(from, dir)), ...groups.filter(member).map((g) => g.dir)];
-    return scopes.sort((a, b) => a.length - b.length)[0];
+    // For "workspace:", the folder that holds both the package and whoever asked for it.
+    const homes = [...(linked.get(dir) ?? []), ...(named.get(name) ?? []).map((from) => shared(from, dir)), ...groups.filter(member).map((g) => g.dir)];
+    return homes.length ? homes : undefined;
   };
 }
 
@@ -242,6 +241,7 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
   const dependencies = new Set();
   const packages = {};
   const aliased = [];
+  const asked = new Map(); // name -> who depends on it, and whether on a folder of this repository
   for (const f of files.filter((f) => /(^|\/)package\.json$/.test(f))) {
     const dir = dirOf(f);
     const pkg = read(f);
@@ -261,15 +261,22 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
       for (const [name, version] of Object.entries(pkg[kind] ?? {})) {
         dependencies.add(name);
         if (realName(version)) aliased.push([name, realName(version)]);
+        asked.set(name, [...(asked.get(name) ?? []), { dir, ours: /^(?:workspace|file|link|portal):/.test(version) }]);
         // @types/estree stands for "estree", and @types/babel__core for "@babel/core".
         const typed = /^@types\/(?:(.+)__)?(.+)$/.exec(name);
         if (typed) dependencies.add(typed[1] ? `@${typed[1]}/${typed[2]}` : typed[2]);
       }
     }
     // The top package counts when it has "exports": then its own files may import it by name, as Node and TypeScript allow.
-    const scope = dir === "" ? (pkg.exports !== undefined ? "" : undefined) : isLocal(dir, pkg.name);
-    if (!pkg.name || typeof pkg.name !== "string" || scope === undefined) continue;
-    const entry = scope ? { dir, scope } : { dir };
+    const homes = dir === "" ? (pkg.exports !== undefined ? [""] : undefined) : isLocal(dir, pkg.name);
+    if (!pkg.name || typeof pkg.name !== "string" || homes === undefined) continue;
+    const entry = { dir };
+    // A package.json outside those folders that wants this name in a version from the registry means the published one: a fixture
+    // with a workspace of its own may hold a package called "react". Nearer askers are kept too, because the nearest one decides.
+    const inside = (d) => homes.some((home) => home === "" || d === home || d.startsWith(`${home}/`));
+    const wants = asked.get(pkg.name) ?? [];
+    const elsewhere = wants.filter((w) => !w.ours && !inside(w.dir)).map((w) => w.dir);
+    if (elsewhere.length) Object.assign(entry, { elsewhere, here: wants.filter((w) => w.ours || inside(w.dir)).map((w) => w.dir) });
     const table = pkg.exports && typeof pkg.exports === "object" && Object.keys(pkg.exports).some((k) => k[0] === ".") ? pkg.exports : { ".": pkg.exports };
     const dotted = (p) => (typeof p === "string" ? (p.startsWith("./") ? p : `./${p}`) : undefined);
     // "./dist/esm/admin.js" that is not built yet most likely comes from "./src/admin.ts".
@@ -286,7 +293,7 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
     if (!before || before.dir.split("/").length > dir.split("/").length) packages[pkg.name] = entry;
   }
   // A second name for one of the project's own packages leads to the same files.
-  for (const [alias, real] of aliased) if (Object.hasOwn(packages, real) && !Object.hasOwn(packages, alias)) packages[alias] = packages[real];
+  for (const [alias, real] of aliased) if (Object.hasOwn(packages, real) && !Object.hasOwn(packages, alias)) packages[alias] = { dir: packages[real].dir, exports: packages[real].exports };
   // Where a bare name like "images/logo.png" can be a file of the project, the other kinds of file are needed as well.
   const open = [...scopes.values()].flatMap((s) => [s.baseUrl, ...(s.paths["*"] ?? []).map((t) => t.split("*")[0].replace(/\/$/, ""))]).filter((d) => d !== undefined && !d.startsWith(".."));
   const asset = (f) => open.some((d) => d === "" || f.startsWith(`${d}/`));
@@ -295,8 +302,8 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
     scopes: [...scopes.values()].filter((s) => s.dir !== "" || Object.keys(s.paths).length || s.baseUrl !== undefined),
     imports: imports.some((i) => Object.keys(i.imports).length) ? imports : [],
     packages,
-    // A name that is a package of ours everywhere is not a dependency. One that is ours only inside a folder can be both.
-    dependencies: [...dependencies].filter((name) => !Object.hasOwn(packages, name) || packages[name].scope).sort(),
+    // A name that is always a package of ours is not a dependency. One that some folders take from the registry is both.
+    dependencies: [...dependencies].filter((name) => !Object.hasOwn(packages, name) || packages[name].elsewhere).sort(),
     // Without the generated file, or writing it would make it out of date.
     files: files.filter((f) => (SOURCE.test(f) || asset(f)) && path.posix.basename(f) !== GENERATED),
   };

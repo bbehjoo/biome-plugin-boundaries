@@ -164,7 +164,7 @@ export function compile(config, project = {}) {
     imports: (project.imports ?? []).map((s) => ({ dir: s.dir, entries: Object.entries(s.imports).map(splitStar) })).sort((a, b) => b.dir.length - a.dir.length),
     dependencies: new Set(project.dependencies),
     external: list(config.external).map((g) => globToRegExp(g)),
-    packages: Object.fromEntries(Object.entries(project.packages ?? {}).map(([name, p]) => [name, { dir: p.dir, scope: p.scope ?? "", exports: Object.entries(p.exports ?? {}).map(splitStar) }])),
+    packages: Object.fromEntries(Object.entries(project.packages ?? {}).map(([name, p]) => [name, { dir: p.dir, elsewhere: p.elsewhere, here: p.here ?? [], exports: Object.entries(p.exports ?? {}).map(splitStar) }])),
     files: new Set(project.files),
     anyCase: false, // set for a Windows drive, where Src/A.ts and src/a.ts are one file
     layerCache: new Map(),
@@ -259,10 +259,15 @@ export function targets(c, fromFile, spec) {
   return out;
 }
 
-/** The project's own package of this name, if the file is where it can be imported from. */
+/**
+ * The project's own package of this name, unless the nearest package.json above the file that asks for the name
+ * means the published one.
+ */
 function ownPackage(c, name, fromFile) {
   const pkg = Object.hasOwn(c.packages, name) ? c.packages[name] : undefined;
-  return pkg && (pkg.scope === "" || fromFile.startsWith(`${pkg.scope}/`)) ? pkg : undefined;
+  if (!pkg?.elsewhere) return pkg;
+  const nearest = (dirs) => dirs.reduce((best, d) => (d === "" || fromFile.startsWith(`${d}/`) ? Math.max(best, d.length) : best), -1);
+  return nearest(pkg.elsewhere) > nearest(pkg.here) ? undefined : pkg;
 }
 
 /** True when some file of the project lies where the alias points, so that a miss is a file git ignores and not a typo. */

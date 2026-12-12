@@ -319,6 +319,18 @@ test("local packages that the top package.json does not list as workspaces", () 
   }
 });
 
+test("a package is seen from every folder that asks for it, and from folders that say nothing", () => {
+  const config = `{ layers: { app: "{apps,e2e,scripts,webapp/apps}/**", db: "**/packages/db/**" } }`;
+  const db = (dir) => ({ [`${dir}packages/db/package.json`]: { name: "@acme/db", main: "index.js" }, [`${dir}packages/db/index.js`]: "" });
+  const use = (dir, version) => ({ [`${dir}/package.json`]: { dependencies: version ? { "@acme/db": version } : {} }, [`${dir}/x.ts`]: `import "@acme/db";\n` });
+  for (const [name, tree, files] of [
+    ["links-only", { ...db(""), ...use("apps/a", "file:../../packages/db"), ...use("apps/b", "link:../../packages/db"), ...use("e2e", "file:../packages/db") }, ["apps/a/x.ts", "apps/b/x.ts", "e2e/x.ts"]],
+    ["sub-workspace-and-link", { ...db("webapp/"), "webapp/package.json": { workspaces: ["packages/*", "apps/*"] }, ...use("webapp/apps/a", "*"), ...use("e2e", "file:../webapp/packages/db") }, ["e2e/x.ts", "webapp/apps/a/x.ts"]],
+    ["protocol-and-scripts", { ...db(""), ...use("apps/a", "workspace:*"), "scripts/x.ts": `import "@acme/db";\n` }, ["apps/a/x.ts", "scripts/x.ts"]],
+    ["nearest-asker-decides", { ...db("webapp/"), "webapp/package.json": { workspaces: ["packages/*", "apps/*"] }, ...use("webapp/apps/a", "*"), ...use("e2e", "1.0.0"), ...use("e2e/local", "file:../../webapp/packages/db") }, ["e2e/local/x.ts", "webapp/apps/a/x.ts"]],
+  ]) assert.deepEqual(check(tiny(name, config, undefined, tree)).found.map((d) => d.file).sort(), files, name);
+});
+
 test("a fixture's own workspace does not take over a dependency of the project", () => {
   const fixture = "test/fixtures/mono/";
   for (const [name, extra] of [

@@ -60,7 +60,8 @@ function read(node, callees) {
       return [node, unquote(need(node.text, "text")), kindOf(clause ?? parent)];
     }
     case "TS_IMPORT_TYPE": {
-      const arg = need(node.arguments, "arguments").argument;
+      // Not need(): a half-typed "type T = import" has no arguments yet.
+      const arg = node.arguments?.argument;
       return arg && [arg, unquote(arg.text), "type"];
     }
     case "JS_CALL_EXPRESSION":

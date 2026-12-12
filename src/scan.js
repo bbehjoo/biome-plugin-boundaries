@@ -27,7 +27,7 @@ export function listFiles(root, warn = () => {}) {
     files = git("--cached", "--others", "--exclude-standard").filter((f) => !deleted.has(f));
   } catch (e) {
     // The list then differs from one made where git runs, and "sync --check" there would call this one out of date.
-    if (e.code === "ENOENT" && insideRepository(root)) warn("git could not be run, so files that .gitignore leaves out are listed as well");
+    if (insideRepository(root)) warn("git could not list the files, so those that .gitignore leaves out are listed as well");
   }
   // No files at all means the folder itself is ignored by a repository around it.
   if (!files?.length) {
@@ -141,13 +141,20 @@ function pick(value, exists) {
 }
 
 /**
- * Says whether a folder is one of the project's own packages. They are listed in "workspaces" or pnpm-workspace.yaml, which need not
- * be at the top, or named by a dependency on a folder. Any other package.json is a fixture or an example, even if it is called "react".
+ * Says whether a folder is one of the project's own packages, and for which files: the answer is the folder whose files can import it
+ * by name, "" for all. Packages are listed in "workspaces", pnpm-workspace.yaml or lerna.json, which need not be at the top, or named by a
+ * dependency on a folder or on "workspace:". Any other package.json is a fixture or an example, even if it is called "react". A fixture
+ * with workspaces of its own has packages too, but only for the files inside it.
  */
 function localPackages(root, files, read) {
   const groups = [];
-  const linked = new Set();
-  const named = new Set();
+  const linked = new Map();
+  const named = new Map();
+  const add = (map, key, dir) => map.set(key, [...(map.get(key) ?? []), dir]);
+  const shared = (a, b) => {
+    const [x, y] = [a.split("/"), b.split("/")];
+    return x.slice(0, x.findIndex((part, i) => part !== y[i]) >>> 0).join("/");
+  };
   for (const f of files.filter((f) => /(^|\/)(?:package\.json|pnpm-workspace\.yaml|lerna\.json)$/.test(f))) {
     const dir = dirOf(f);
     let globs;
@@ -161,27 +168,29 @@ function localPackages(root, files, read) {
       for (const kind of DEPENDENCIES) {
         for (const [name, version] of Object.entries(pkg?.[kind] ?? {})) {
           const to = /^(?:file|link|portal):(.+)$/.exec(version)?.[1];
-          if (to) linked.add(path.posix.join(dir, to.replace(/\/$/, "")));
+          if (to) add(linked, path.posix.join(dir, to.replace(/\/$/, "")), dir);
           // "workspace:" can only mean a package of this repository, whoever lists the workspaces.
-          if (/^workspace:/.test(version)) named.add(realName(version) ?? name);
+          if (/^workspace:/.test(version)) add(named, realName(version) ?? name, dir);
         }
       }
     }
     globs = [globs].flat().filter((g) => typeof g === "string");
     if (globs.length) groups.push({ dir, inside: globs.filter((g) => g[0] !== "!").map(memberGlob), outside: globs.filter((g) => g[0] === "!").map(memberGlob) });
   }
-  return (dir, name) =>
-    linked.has(dir) ||
-    named.has(name) ||
-    groups.some((g) => {
+  return (dir, name) => {
+    const member = (g) => {
       if (g.dir && !dir.startsWith(`${g.dir}/`)) return false;
       const below = g.dir ? dir.slice(g.dir.length + 1) : dir;
       return g.inside.some((re) => re.test(below)) && !g.outside.some((re) => re.test(below));
-    });
+    };
+    // The widest one: the folder that holds both the package and whoever asked for it.
+    const scopes = [...(linked.get(dir) ?? []), ...(named.get(name) ?? []).map((from) => shared(from, dir)), ...groups.filter(member).map((g) => g.dir)];
+    return scopes.sort((a, b) => a.length - b.length)[0];
+  };
 }
 
-/** The package behind an alias: "npm:@acme/b@1" and "workspace:@acme/b@*" both mean @acme/b. */
-const realName = (version) => (typeof version === "string" ? /^(?:npm|workspace):((?:@[^/@]+\/)?[^/@]+)@/.exec(version)?.[1] : undefined);
+/** The package behind an alias: "workspace:@acme/b@*" means @acme/b. "npm:@acme/b@1" is the published one, not ours. */
+const realName = (version) => (typeof version === "string" ? /^workspace:((?:@[^/@]+\/)?[^/@]+)@/.exec(version)?.[1] : undefined);
 
 /** The "packages" list of a pnpm-workspace.yaml, in either YAML list style. */
 function pnpmPackages(text) {
@@ -258,8 +267,9 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
       }
     }
     // The top package counts when it has "exports": then its own files may import it by name, as Node and TypeScript allow.
-    if (!pkg.name || typeof pkg.name !== "string" || !(dir === "" ? pkg.exports !== undefined : isLocal(dir, pkg.name))) continue;
-    const entry = { dir };
+    const scope = dir === "" ? (pkg.exports !== undefined ? "" : undefined) : isLocal(dir, pkg.name);
+    if (!pkg.name || typeof pkg.name !== "string" || scope === undefined) continue;
+    const entry = scope ? { dir, scope } : { dir };
     const table = pkg.exports && typeof pkg.exports === "object" && Object.keys(pkg.exports).some((k) => k[0] === ".") ? pkg.exports : { ".": pkg.exports };
     const dotted = (p) => (typeof p === "string" ? (p.startsWith("./") ? p : `./${p}`) : undefined);
     // "./dist/esm/admin.js" that is not built yet most likely comes from "./src/admin.ts".
@@ -285,7 +295,8 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
     scopes: [...scopes.values()].filter((s) => s.dir !== "" || Object.keys(s.paths).length || s.baseUrl !== undefined),
     imports: imports.some((i) => Object.keys(i.imports).length) ? imports : [],
     packages,
-    dependencies: [...dependencies].filter((name) => !Object.hasOwn(packages, name)).sort(),
+    // A name that is a package of ours everywhere is not a dependency. One that is ours only inside a folder can be both.
+    dependencies: [...dependencies].filter((name) => !Object.hasOwn(packages, name) || packages[name].scope).sort(),
     // Without the generated file, or writing it would make it out of date.
     files: files.filter((f) => (SOURCE.test(f) || asset(f)) && path.posix.basename(f) !== GENERATED),
   };

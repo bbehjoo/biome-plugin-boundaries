@@ -164,7 +164,7 @@ export function compile(config, project = {}) {
     imports: (project.imports ?? []).map((s) => ({ dir: s.dir, entries: Object.entries(s.imports).map(splitStar) })).sort((a, b) => b.dir.length - a.dir.length),
     dependencies: new Set(project.dependencies),
     external: list(config.external).map((g) => globToRegExp(g)),
-    packages: Object.fromEntries(Object.entries(project.packages ?? {}).map(([name, p]) => [name, { dir: p.dir, exports: Object.entries(p.exports ?? {}).map(splitStar) }])),
+    packages: Object.fromEntries(Object.entries(project.packages ?? {}).map(([name, p]) => [name, { dir: p.dir, scope: p.scope ?? "", exports: Object.entries(p.exports ?? {}).map(splitStar) }])),
     files: new Set(project.files),
     anyCase: false, // set for a Windows drive, where Src/A.ts and src/a.ts are one file
     layerCache: new Map(),
@@ -245,8 +245,8 @@ export function targets(c, fromFile, spec) {
   }
   const parts = spec.split("/");
   const name = spec[0] === "@" ? parts.slice(0, 2).join("/") : parts[0];
-  if (Object.hasOwn(c.packages, name)) {
-    const pkg = c.packages[name];
+  const pkg = ownPackage(c, name, fromFile);
+  if (pkg) {
     const sub = spec.slice(name.length + 1);
     const exported = matchAlias(pkg.exports, sub ? `./${sub}` : ".");
     if (exported) out.push({ paths: known(exported.paths), sure: true });
@@ -257,6 +257,12 @@ export function targets(c, fromFile, spec) {
     if (p !== undefined) out.push({ paths: [p], sure: false });
   }
   return out;
+}
+
+/** The project's own package of this name, if the file is where it can be imported from. */
+function ownPackage(c, name, fromFile) {
+  const pkg = Object.hasOwn(c.packages, name) ? c.packages[name] : undefined;
+  return pkg && (pkg.scope === "" || fromFile.startsWith(`${pkg.scope}/`)) ? pkg : undefined;
 }
 
 /** True when some file of the project lies where the alias points, so that a miss is a file git ignores and not a typo. */
@@ -280,10 +286,11 @@ const BUILTIN = new Set(
 );
 
 /** Known to be somebody else's: a declared dependency, a module of the runtime, a URL, or listed as external. */
-function isExternal(c, spec) {
+function isExternal(c, spec, fromFile) {
   const parts = spec.split("/");
   const name = spec[0] === "@" ? parts.slice(0, 2).join("/") : parts[0];
-  return /^[a-z][a-z0-9+.-]*:/i.test(spec) || spec[0] === "/" || BUILTIN.has(spec) || c.dependencies.has(name) || c.external.some((re) => re.test(spec));
+  const declared = c.dependencies.has(name) && !ownPackage(c, name, fromFile);
+  return /^[a-z][a-z0-9+.-]*:/i.test(spec) || spec[0] === "/" || BUILTIN.has(spec) || declared || c.external.some((re) => re.test(spec));
 }
 
 /**
@@ -312,7 +319,7 @@ function trace(c, fromFile, spec) {
   const layers = guess ? guess.paths.map((p) => firstLayer(c, p)).filter(Boolean) : [];
   // Nothing to miss in a workspace package that no layer reaches into.
   if (guess?.pkg && !layers.length && !layered(c, guess.pkg)) return layers;
-  if (layers.length || /^\.\.?(?:\/|$)/.test(bare) || (guess?.alias && alive(c, guess.alias)) || isExternal(c, bare)) return layers;
+  if (layers.length || /^\.\.?(?:\/|$)/.test(bare) || (guess?.alias && alive(c, guess.alias)) || isExternal(c, bare, fromFile)) return layers;
   return undefined;
 }
 

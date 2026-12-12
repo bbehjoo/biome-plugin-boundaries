@@ -294,20 +294,49 @@ test("isolate keeps the kinds of folder inside one part together", () => {
 });
 
 test("local packages that the top package.json does not list as workspaces", () => {
-  const config = `{ layers: { domain: "src/domain/**", db: "**/packages/db/**" } }`;
+  const config = `{ layers: { domain: "**/src/domain/**", db: "**/packages/db/**" } }`;
   const db = (dir) => ({ [`${dir}packages/db/package.json`]: { name: "@acme/db", main: "index.js" }, [`${dir}packages/db/index.js`]: "" });
+  // A workspace below the top serves the files inside it. For the others the name is whatever their own package.json says.
+  const web = { ...db("web/"), "package.json": { dependencies: { "@acme/db": "1.0.0" } }, "web/src/domain/x.ts": `import "@acme/db";\nimport "@acme/db/nowhere";\n` };
+  for (const [name, tree] of [
+    ["nested-workspace", { ...web, "web/package.json": { workspaces: ["packages/*"], dependencies: { "@acme/db": "*" } } }],
+    ["nested-pnpm", { ...web, "web/package.json": { dependencies: { "@acme/db": "*" } }, "web/pnpm-workspace.yaml": "packages:\n  - packages/*\n" }],
+  ]) {
+    const r = check(tiny(name, config, `import "@acme/db";\n`, tree));
+    assert.deepEqual(r.found.map((d) => `${d.file}:${d.line} ${d.message.slice(0, 22)}`), ['web/src/domain/x.ts:1 Layer "domain" may not', 'web/src/domain/x.ts:2 Layer "domain" may not'], name);
+  }
   for (const [name, tree] of [
     ["file-dependency", { ...db(""), "package.json": { dependencies: { "@acme/db": "file:./packages/db" } } }],
-    ["nested-workspace", { ...db("web/"), "package.json": { dependencies: { "@acme/db": "*" } }, "web/package.json": { workspaces: ["packages/*"] } }],
-    ["nested-pnpm", { ...db("web/"), "package.json": { dependencies: { "@acme/db": "*" } }, "web/pnpm-workspace.yaml": "packages:\n  - packages/*\n" }],
     ["workspace-protocol", { ...db(""), "package.json": { dependencies: { "@acme/db": "workspace:*" } } }],
     ["lerna", { ...db(""), "lerna.json": { version: "1.0.0" }, "package.json": { dependencies: { "@acme/db": "1.0.0" } } }],
     ["lerna-list", { ...db("libs/"), "lerna.json": { packages: ["libs/packages/*"] }, "package.json": { dependencies: { "@acme/db": "1.0.0" } } }],
   ]) assert.deepEqual(check(tiny(name, config, `import "@acme/db";\n`, tree)).found.map((d) => d.message), ['Layer "domain" may not import layer "db". Import: "@acme/db".'], name);
   // A second name for the same package, as npm and pnpm aliases give it.
-  for (const [name, version] of [["alias-npm", "npm:@acme/db@*"], ["alias-workspace", "workspace:@acme/db@*"]]) {
+  // A second name for the same package, as a pnpm alias gives it. An "npm:" alias is the published copy, so not ours.
+  for (const [name, version, lines] of [["alias-workspace", "workspace:@acme/db@*", ["1"]], ["alias-npm", "npm:@acme/db@1.4.0", []]]) {
     const tree = { ...db(""), "package.json": { workspaces: ["packages/*"], dependencies: { bee: version } } };
-    assert.deepEqual(at(check(tiny(name, config, `import "bee";\n`, tree))), ["1"], name);
+    assert.deepEqual(at(check(tiny(name, config, `import "bee";\n`, tree))), lines, name);
+  }
+});
+
+test("a fixture's own workspace does not take over a dependency of the project", () => {
+  const fixture = "test/fixtures/mono/";
+  for (const [name, extra] of [
+    ["fixture-protocol", { [`${fixture}packages/app/package.json`]: { name: "app", dependencies: { react: "workspace:*" } } }],
+    ["fixture-workspaces", { [`${fixture}package.json`]: { workspaces: ["packages/*"] } }],
+    ["fixture-lerna", { [`${fixture}lerna.json`]: { version: "1.0.0" } }],
+  ]) {
+    const tree = { "package.json": { dependencies: { react: "^19" } }, [`${fixture}packages/react/package.json`]: { name: "react" }, [`${fixture}packages/react/index.js`]: "", ...extra };
+    const r = check(tiny(name, `{ layers: { domain: "src/domain/**", fixtures: "test/fixtures/**" } }`, `import "react";\n`, tree));
+    assert.deepEqual(r.found, [], name);
+  }
+});
+
+test("half-typed imports are left to Biome's own syntax errors", () => {
+  for (const [i, source] of ["type T = import", "let x: import", "function f(a: import", "const a = import(", "const b = require(", "import x from", 'export * from "'].entries()) {
+    const r = check(tiny(`half-${i}`, `{ ${LAYERS} }`, `import "../infra/db";\n${source}\n`));
+    assert.doesNotMatch(r.out, /errored|Please report/, source);
+    assert.deepEqual(at(r), ["1"], source);
   }
 });
 

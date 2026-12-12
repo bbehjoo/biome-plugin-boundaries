@@ -20,7 +20,7 @@ class Problem extends Error {}
 /** True when a biome.json in this folder or one above it names the generated file. Without that, Biome never runs the rules. */
 function listedInBiome(dir) {
   for (let at = dir; ; at = path.dirname(at)) {
-    for (const name of ["biome.json", "biome.jsonc"]) {
+    for (const name of ["biome.json", "biome.jsonc", ".biome.json", ".biome.jsonc"]) {
       const file = path.join(at, name);
       if (existsSync(file) && readFileSync(file, "utf8").includes(OUT)) return true;
     }
@@ -45,7 +45,8 @@ function parseArgs([cmd, ...rest]) {
 async function load(file) {
   if (!existsSync(file)) throw new Problem(`There is no ${file}. Create it, or point to it with --config.`);
   // Node would load it. Biome, which loads it too, has none of Node's modules and only says "module not found".
-  const node = /(?:\bfrom|\bimport)\s*["'](node:[^"']+)["']/.exec(readFileSync(file, "utf8"));
+  // Only at the start of a line, where an import statement or its last line is. The same words in a comment or a message are fine.
+  const node = /^[ \t]*(?:import\b[^"'\n]*|\}\s*from\s*)["'](node:[^"']+)["']/m.exec(readFileSync(file, "utf8"));
   if (node) throw new Problem(`${file} imports "${node[1]}". Biome loads this file as well and has no Node modules, so write the values out instead.`);
   let mod;
   try {

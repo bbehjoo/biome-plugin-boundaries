@@ -115,6 +115,9 @@ Svelte file only the first script block is checked, and in an Astro file only th
   a linked folder is not followed.
 - **Without git,** `sync` lists every file, the ignored ones too, and says so. Its output then differs from one written where git runs, so
   `sync --check` fails on one of the two machines.
+- **Files that git ignores,** such as generated code, are not in the list, so their layer is guessed from the path in the import. With
+  layers made of file patterns, such as `src/ui/**/*.tsx`, that guess can be wrong either way. Folder layers are not affected.
+- **Other workspace tools,** such as Rush, are not read. Their packages pass as npm packages. Name them in `aliases` to have them checked.
 - **Letter case:** on Windows a path or an import in another case than on disk is matched anyway. On macOS it is not, so `biome check SRC`
   there may match no layer.
 - It depends on two things Biome does not document: a plugin may import other JavaScript files, and an error trace shows where the plugin

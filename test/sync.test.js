@@ -52,6 +52,10 @@ test("a biome.json that does not load the generated file gets a note", () => {
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stderr, /note: no biome\.json here or above lists boundaries\.generated\.mjs/);
   }
+  // Biome reads this name too.
+  rmSync(path.join(dir, "biome.json"));
+  writeFileSync(path.join(dir, ".biome.json"), '{ "plugins": ["./boundaries.generated.mjs"] }');
+  assert.doesNotMatch(sync(dir).stderr, /note:/);
 });
 
 test("without git, every file outside node_modules counts", () => {
@@ -68,7 +72,7 @@ test("a machine without git is told that its file list differs", () => {
   const env = { ...process.env, PATH: "", Path: "" };
   const r = spawnSync(process.execPath, [path.join(repo, "bin/biome-boundaries.js"), "sync"], { cwd: dir, encoding: "utf8", env });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /warning: git could not be run/);
+  assert.match(r.stderr, /warning: git could not list the files/);
 });
 
 test("a config that needs Node is refused, because Biome could not load it", () => {
@@ -78,6 +82,11 @@ test("a config that needs Node is refused, because Biome could not load it", () 
   const r = sync(dir);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /imports "node:path"\. Biome loads this file as well/);
+  // The same words in a comment or in a message are not an import.
+  const text = readFileSync(config, "utf8").replace('import path from "node:path";', '// Biome cannot import "node:fs"').replace("export default {", "export default {\n  message: 'never import \"node:fs\" in domain code',");
+  writeFileSync(config, text);
+  const ok = sync(dir);
+  assert.equal(ok.status, 0, ok.stderr);
 });
 
 test("a file it did not write is left alone", () => {

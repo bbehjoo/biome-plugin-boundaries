@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { candidates, cleanGlob, globToRegExp, join, relativeTo } from "../src/core.js";
 import { findRoot } from "../src/root.js";
 import { listFiles, parseJsonc, scan } from "../src/scan.js";
-import { setup, sync } from "./helpers.js";
+import { cli, repo, setup, sync } from "./helpers.js";
 
 test("sync --check notices a stale or missing file and writes nothing", () => {
   const dir = setup("layered", "sync-check");
@@ -32,6 +32,52 @@ test("arguments", () => {
     assert.match(r.stderr, /Unknown argument[\s\S]*Usage/);
   }
   assert.match(sync(dir, "--config", "gone.mjs").stderr, /There is no/);
+});
+
+test("help and version", () => {
+  const dir = setup("tiny", "sync-help");
+  const help = cli(dir, "--help");
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /^Usage: biome-boundaries sync/);
+  assert.equal(cli(dir, "--version").stdout.trim(), JSON.parse(readFileSync(path.join(repo, "package.json"), "utf8")).version);
+  assert.equal(cli(dir).status, 1);
+});
+
+test("a biome.json that does not load the generated file gets a note", () => {
+  const dir = setup("layered", "sync-unlisted");
+  assert.doesNotMatch(sync(dir).stderr, /note:/);
+  writeFileSync(path.join(dir, "biome.json"), "{}");
+  for (const args of [[], ["--check"]]) {
+    const r = sync(dir, ...args);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /note: no biome\.json here or above lists boundaries\.generated\.mjs/);
+  }
+});
+
+test("without git, every file outside node_modules counts", () => {
+  const dir = setup("tiny", "sync-no-git", false);
+  assert.deepEqual(listFiles(dir), ["biome.json", "package.json", "src/domain/a.ts", "src/infra/db.ts"]);
+  writeFileSync(path.join(dir, "boundaries.config.mjs"), 'export default { layers: { domain: "src/domain", infra: "src/infra" } };\n');
+  const r = sync(dir);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /domain: 1, infra: 1/);
+});
+
+test("a machine without git is told that its file list differs", () => {
+  const dir = setup("layered", "sync-git-gone");
+  const env = { ...process.env, PATH: "", Path: "" };
+  const r = spawnSync(process.execPath, [path.join(repo, "bin/biome-boundaries.js"), "sync"], { cwd: dir, encoding: "utf8", env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /warning: git could not be run/);
+});
+
+test("a config that needs Node is refused, because Biome could not load it", () => {
+  const dir = setup("layered", "sync-node-import");
+  const config = path.join(dir, "boundaries.config.mjs");
+  writeFileSync(config, `import path from "node:path";\n${readFileSync(config, "utf8")}`);
+  const r = sync(dir);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /imports "node:path"\. Biome loads this file as well/);
 });
 
 test("a file it did not write is left alone", () => {

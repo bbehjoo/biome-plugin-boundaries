@@ -19,13 +19,16 @@ const rel = (root, abs) => path.relative(root, abs).replace(/\\/g, "/");
 const dirOf = (file) => (file.includes("/") ? path.posix.dirname(file) : "");
 
 /** Every file of the project that git does not ignore, or every file outside node_modules when there is no git. */
-export function listFiles(root) {
+export function listFiles(root, warn = () => {}) {
   const git = (...args) => execFileSync("git", ["ls-files", "-z", ...args], { cwd: root, encoding: "utf8", maxBuffer: 1 << 29, stdio: ["ignore", "pipe", "ignore"] }).split("\0").filter(Boolean);
   let files;
   try {
     const deleted = new Set(git("--deleted"));
     files = git("--cached", "--others", "--exclude-standard").filter((f) => !deleted.has(f));
-  } catch {}
+  } catch (e) {
+    // The list then differs from one made where git runs, and "sync --check" there would call this one out of date.
+    if (e.code === "ENOENT" && insideRepository(root)) warn("git could not be run, so files that .gitignore leaves out are listed as well");
+  }
   // No files at all means the folder itself is ignored by a repository around it.
   if (!files?.length) {
     files = [];
@@ -40,6 +43,13 @@ export function listFiles(root) {
     visit("");
   }
   return [...new Set(files)].filter((f) => !/(^|\/)node_modules\//.test(f)).sort();
+}
+
+function insideRepository(dir) {
+  for (let at = dir; ; at = path.dirname(at)) {
+    if (existsSync(path.join(at, ".git"))) return true;
+    if (at === path.dirname(at)) return false;
+  }
 }
 
 /** compilerOptions after following "extends": baseUrl, paths, and the folder the paths were written in. */
@@ -137,32 +147,41 @@ function pick(value, exists) {
 function localPackages(root, files, read) {
   const groups = [];
   const linked = new Set();
-  for (const f of files.filter((f) => /(^|\/)(?:package\.json|pnpm-workspace\.yaml)$/.test(f))) {
+  const named = new Set();
+  for (const f of files.filter((f) => /(^|\/)(?:package\.json|pnpm-workspace\.yaml|lerna\.json)$/.test(f))) {
     const dir = dirOf(f);
     let globs;
     if (f.endsWith(".yaml")) globs = pnpmPackages(readFileSync(path.join(root, f), "utf8"));
+    // Lerna without a list of its own looks in packages/, unless the package manager's workspaces say where.
+    else if (f.endsWith("lerna.json")) globs = read(f)?.packages ?? (read(path.posix.join(dir, "package.json"))?.workspaces ? [] : ["packages/*"]);
     else {
       const pkg = read(f);
       const own = pkg?.workspaces;
       globs = Array.isArray(own) ? own : (own?.packages ?? []);
       for (const kind of DEPENDENCIES) {
-        for (const version of Object.values(pkg?.[kind] ?? {})) {
+        for (const [name, version] of Object.entries(pkg?.[kind] ?? {})) {
           const to = /^(?:file|link|portal):(.+)$/.exec(version)?.[1];
           if (to) linked.add(path.posix.join(dir, to.replace(/\/$/, "")));
+          // "workspace:" can only mean a package of this repository, whoever lists the workspaces.
+          if (/^workspace:/.test(version)) named.add(realName(version) ?? name);
         }
       }
     }
     globs = [globs].flat().filter((g) => typeof g === "string");
     if (globs.length) groups.push({ dir, inside: globs.filter((g) => g[0] !== "!").map(memberGlob), outside: globs.filter((g) => g[0] === "!").map(memberGlob) });
   }
-  return (dir) =>
+  return (dir, name) =>
     linked.has(dir) ||
+    named.has(name) ||
     groups.some((g) => {
       if (g.dir && !dir.startsWith(`${g.dir}/`)) return false;
       const below = g.dir ? dir.slice(g.dir.length + 1) : dir;
       return g.inside.some((re) => re.test(below)) && !g.outside.some((re) => re.test(below));
     });
 }
+
+/** The package behind an alias: "npm:@acme/b@1" and "workspace:@acme/b@*" both mean @acme/b. */
+const realName = (version) => (typeof version === "string" ? /^(?:npm|workspace):((?:@[^/@]+\/)?[^/@]+)@/.exec(version)?.[1] : undefined);
 
 /** The "packages" list of a pnpm-workspace.yaml, in either YAML list style. */
 function pnpmPackages(text) {
@@ -190,8 +209,7 @@ const memberGlob = (g) => globToRegExp(g.replace(/^!/, "").replace(/^\.\//, "").
 export const GENERATED = "boundaries.generated.mjs";
 
 /** @returns {{ scopes: object[], imports: object[], packages: object, dependencies: string[], files: string[] }} paths relative to `root`, with "/" */
-export function scan(root, { warn = () => {} } = {}) {
-  const files = listFiles(root);
+export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = {}) {
   const has = new Set(files);
   const read = (f) => {
     if (!has.has(f)) return undefined;
@@ -214,6 +232,7 @@ export function scan(root, { warn = () => {} } = {}) {
   const imports = [];
   const dependencies = new Set();
   const packages = {};
+  const aliased = [];
   for (const f of files.filter((f) => /(^|\/)package\.json$/.test(f))) {
     const dir = dirOf(f);
     const pkg = read(f);
@@ -230,14 +249,16 @@ export function scan(root, { warn = () => {} } = {}) {
     }
     imports.push({ dir, imports: own });
     for (const kind of DEPENDENCIES) {
-      for (const name of Object.keys(pkg[kind] ?? {})) {
+      for (const [name, version] of Object.entries(pkg[kind] ?? {})) {
         dependencies.add(name);
+        if (realName(version)) aliased.push([name, realName(version)]);
         // @types/estree stands for "estree", and @types/babel__core for "@babel/core".
         const typed = /^@types\/(?:(.+)__)?(.+)$/.exec(name);
         if (typed) dependencies.add(typed[1] ? `@${typed[1]}/${typed[2]}` : typed[2]);
       }
     }
-    if (!pkg.name || dir === "" || !isLocal(dir)) continue;
+    // The top package counts when it has "exports": then its own files may import it by name, as Node and TypeScript allow.
+    if (!pkg.name || typeof pkg.name !== "string" || !(dir === "" ? pkg.exports !== undefined : isLocal(dir, pkg.name))) continue;
     const entry = { dir };
     const table = pkg.exports && typeof pkg.exports === "object" && Object.keys(pkg.exports).some((k) => k[0] === ".") ? pkg.exports : { ".": pkg.exports };
     const dotted = (p) => (typeof p === "string" ? (p.startsWith("./") ? p : `./${p}`) : undefined);
@@ -254,6 +275,8 @@ export function scan(root, { warn = () => {} } = {}) {
     const before = packages[pkg.name];
     if (!before || before.dir.split("/").length > dir.split("/").length) packages[pkg.name] = entry;
   }
+  // A second name for one of the project's own packages leads to the same files.
+  for (const [alias, real] of aliased) if (Object.hasOwn(packages, real) && !Object.hasOwn(packages, alias)) packages[alias] = packages[real];
   // Where a bare name like "images/logo.png" can be a file of the project, the other kinds of file are needed as well.
   const open = [...scopes.values()].flatMap((s) => [s.baseUrl, ...(s.paths["*"] ?? []).map((t) => t.split("*")[0].replace(/\/$/, ""))]).filter((d) => d !== undefined && !d.startsWith(".."));
   const asset = (f) => open.some((d) => d === "" || f.startsWith(`${d}/`));

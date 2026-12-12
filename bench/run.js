@@ -35,7 +35,7 @@ for (const [li, layer] of layers.entries()) {
     put(`src/${layer}/m${i % 20}/file${i}.ts`, lines.join("\n"));
   }
 }
-put("package.json", `{ "name": "bench", "private": true, "type": "module" }`);
+put("package.json", `{ "name": "bench", "private": true, "type": "module", "dependencies": { "react": "19" } }`);
 put("tsconfig.json", `{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }`);
 for (const f of ["package.json", "src"]) cpSync(path.join(repo, f), path.join(dir, "node_modules", NAME, f), { recursive: true });
 put("boundaries.config.mjs", `export default {

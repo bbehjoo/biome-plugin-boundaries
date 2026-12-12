@@ -78,7 +78,7 @@ Fixtures, with the differences asserted in `test/eslint.test.js`:
 - Only Biome (4): a `.vue` file (no Vue parser was set up for ESLint), a file with a syntax error, a package whose `dist` is
   not built, and a package subpath that does not resolve.
 
-Where TypeScript's own resolver finds a project file, `sync --files` names the same one (`test/resolution.test.js`).
+Where TypeScript's own resolver finds a project file, `sync` lists the same one (`test/resolution.test.js`).
 
 ## Speed
 
@@ -86,19 +86,22 @@ Where TypeScript's own resolver finds a project file, `sync --files` names the s
 
 | | Without | With | Added |
 |---|---|---|---|
-| No other rules | 314 ms | 738 ms | 424 ms |
-| Recommended rules | 625 ms | 1,126 ms | 501 ms |
+| No other rules | 196 ms | 534 ms | 338 ms |
+| Recommended rules | 505 ms | 1,089 ms | 584 ms |
 
-An earlier, quieter run gave 534 to 962 ms with recommended rules. A plugin that does nothing costs about nothing. The file list
+Measured again on 2026-12-11. A plugin that does nothing costs about nothing. The file list
 adds little. ESLint with only its boundaries rule took about 25 s on the same project. The first version added 1.4 s,
 because regular expressions are slow in Biome's engine (Boa). Plain prefix tests fixed most of it.
 
 ## Editor
 
 `node test/lsp.manual.js` speaks to `biome lsp-proxy`: reports arrive on open and on unsaved edits. A change to
-`boundaries.js` is not picked up until `biome.json` changes or the server restarts. Not tried in a real editor.
+`boundaries.generated.mjs` is not picked up until `biome.json` changes or the server restarts. Not tried in a real editor.
 
 ## Not verified
 
-macOS and Linux, a real editor, Svelte and Astro files, a real-world repository, Yarn Plug'n'Play.
-pnpm was only imitated, with a linked package folder.
+macOS, a real editor, Svelte and Astro files, Yarn Plug'n'Play.
+
+Checked since the first notes: Linux, pnpm and Yarn 1 workspaces, and real repositories. On excalidraw, trpc, TanStack Query, cal.com and
+others, `sync` named the same file as TypeScript's resolver for every import that leads to a project file, apart from 2 of 10,119 in
+cal.com, where the import is written in another letter case than the file.

@@ -115,7 +115,13 @@ test("config mistakes stop sync and say why", () => {
     ["negated", `{ layers: { domain: "!src/domain/**" } }`, /not supported/],
     ["isolate-flat", `{ layers: { domain: { files: "src/domain/**", isolate: true } } }`, /isolate needs a glob with one folder per part/],
     ["wrong-root", `{ root: "src", ${LAYERS} }`, /no file matches/],
-    ["missing-root", `{ root: "nope", ${LAYERS} }`, /does not exist/],
+    ["missing-root", `{ root: "nope", ${LAYERS} }`, /is not a folder/],
+    ["root-file", `{ root: "package.json", ${LAYERS} }`, /is not a folder/],
+    ["rules-object", `{ ${LAYERS}, rules: { from: "domain", allow: "infra" } }`, /rules must be a list/],
+    ["rules-null", `{ ${LAYERS}, rules: [null] }`, /rules\[0\] must be an object/],
+    ["callees-string", `{ ${LAYERS}, callees: "jest.mock" }`, /callees must be a list/],
+    ["layers-list", `{ layers: ["src/domain/**"] }`, /layers must be an object/],
+    ["message-object", `{ ${LAYERS}, message: {} }`, /message must be text/],
     ["syntax", `{ layers: `, /Could not load/],
   ]) refused(name, config, reason);
 });
@@ -249,6 +255,23 @@ test("an alias to files that git ignores is not a typo", () => {
   assert.deepEqual(r.found, []);
 });
 
+test("a package that imports itself by name", () => {
+  const source = `import "tiny/infra/db";\nimport "tiny";\nimport "tiny/nowhere";\n`;
+  const pkg = { name: "tiny", type: "module", exports: { ".": "./src/domain/a.ts", "./infra/*": "./src/infra/*.ts" } };
+  const r = check(tiny("self", `{ ${LAYERS} }`, source, { "package.json": pkg }));
+  assert.deepEqual(r.found.map((d) => `${d.line} ${d.message.slice(0, 26)}`), ['1 Layer "domain" may not imp', "3 Boundaries cannot tell whe"]);
+  // Without "exports" Node does not let a package import itself, so the name is somebody else's.
+  const none = check(tiny("self-none", `{ ${LAYERS} }`, `import "tiny/infra/db";\n`, { "package.json": { name: "tiny", type: "module" } }));
+  assert.deepEqual(untraced(none), ["tiny/infra/db"]);
+});
+
+test("a path typed in another case on Windows", { skip: process.platform !== "win32" }, () => {
+  const dir = tiny("case", `{ ${LAYERS} }`);
+  assert.deepEqual(at(check(dir, "SRC")), ["1"]);
+  assert.deepEqual(at(check(dir, "src/DOMAIN/A.ts")), ["1"]);
+  assert.deepEqual(at(check(tiny("case-import", `{ ${LAYERS} }`, `import "../Infra/DB";\n`))), ["1"]);
+});
+
 test("a workspace package whose source cannot be found", () => {
   const r = check(tiny("no-entry", `{ layers: { domain: "src/domain/**", db: "packages/db/lib/**" } }`, `import "@acme/db";\n`, { "package.json": { workspaces: ["packages/*"] }, "packages/db/package.json": { name: "@acme/db", main: "dist/main.js" }, "packages/db/lib/entry.ts": "" }));
   assert.deepEqual(untraced(r), ["@acme/db"]);
@@ -277,7 +300,40 @@ test("local packages that the top package.json does not list as workspaces", () 
     ["file-dependency", { ...db(""), "package.json": { dependencies: { "@acme/db": "file:./packages/db" } } }],
     ["nested-workspace", { ...db("web/"), "package.json": { dependencies: { "@acme/db": "*" } }, "web/package.json": { workspaces: ["packages/*"] } }],
     ["nested-pnpm", { ...db("web/"), "package.json": { dependencies: { "@acme/db": "*" } }, "web/pnpm-workspace.yaml": "packages:\n  - packages/*\n" }],
+    ["workspace-protocol", { ...db(""), "package.json": { dependencies: { "@acme/db": "workspace:*" } } }],
+    ["lerna", { ...db(""), "lerna.json": { version: "1.0.0" }, "package.json": { dependencies: { "@acme/db": "1.0.0" } } }],
+    ["lerna-list", { ...db("libs/"), "lerna.json": { packages: ["libs/packages/*"] }, "package.json": { dependencies: { "@acme/db": "1.0.0" } } }],
   ]) assert.deepEqual(check(tiny(name, config, `import "@acme/db";\n`, tree)).found.map((d) => d.message), ['Layer "domain" may not import layer "db". Import: "@acme/db".'], name);
+  // A second name for the same package, as npm and pnpm aliases give it.
+  for (const [name, version] of [["alias-npm", "npm:@acme/db@*"], ["alias-workspace", "workspace:@acme/db@*"]]) {
+    const tree = { ...db(""), "package.json": { workspaces: ["packages/*"], dependencies: { bee: version } } };
+    assert.deepEqual(at(check(tiny(name, config, `import "bee";\n`, tree))), ["1"], name);
+  }
+});
+
+test("isolate holds when the default is allow, until a rule joins the folders", () => {
+  const tree = { "src/features/cart/index.ts": `import "../pay/secret";\n`, "src/features/pay/secret.ts": "" };
+  const layers = `layers: { features: { files: "src/features/*/**", isolate: true } }`;
+  assert.deepEqual(check(tiny("iso-allow", `{ ${layers}, default: "allow" }`, undefined, tree)).found.map((d) => d.file), ["src/features/cart/index.ts"]);
+  assert.deepEqual(check(tiny("iso-joined", `{ ${layers}, rules: [{ from: "features", allow: "features" }] }`, undefined, tree)).found, []);
+});
+
+test("callees add to require, and a string joined from parts is not a path", () => {
+  const source = `const a = require("../infra/db");\njest\n  .mock("../infra/db");\nrequire("../infra/" + a + "/db");\nt("hello");\n`;
+  assert.deepEqual(at(check(tiny("callees", `{ ${LAYERS}, callees: ["jest.mock"] }`, source))), ["1", "3"]);
+});
+
+test("a stylesheet or a picture is not mistaken for code", () => {
+  const tree = { "src/ui/button.tsx": "", "src/ui/theme.css": "", "src/ui/icon.svg": "", "src/logic/calc.ts": `import "../ui/theme.css";\nimport "../ui/icon.svg";\nimport "../ui/button";\n` };
+  assert.deepEqual(at(check(tiny("assets", `{ layers: { ui: "src/ui/**/*.tsx", logic: "src/logic/**/*.ts" } }`, undefined, tree))), ["3"]);
+  // A layer of only pictures is still a layer.
+  const r = check(tiny("pictures", `{ layers: { assets: "src/assets/**", domain: "src/domain/**" } }`, `import "../assets/logo.svg";\n`, { "src/assets/logo.svg": "" }));
+  assert.deepEqual(at(r), ["1"]);
+});
+
+test("ignored type imports are not reported as untraceable either", () => {
+  const source = `import type { A } from "not-installed";\nimport { b } from "not-installed";\n`;
+  assert.deepEqual(at(check(tiny("types-unseen", `{ ${LAYERS}, typeImports: "ignore" }`, source))), ["2"]);
 });
 
 test("a fixture named like a dependency stays a fixture", () => {

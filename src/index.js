@@ -1,5 +1,5 @@
 import { ast, defineRule, registerDiagnostic } from "@biomejs/runtime/plugin";
-import { check, compile, relativeTo, slash, unseen } from "./core.js";
+import { check, compile, listed, relativeTo, slash, unseen } from "./core.js";
 import { findRoot } from "./root.js";
 
 /**
@@ -18,8 +18,14 @@ function callerDir() {
 /** The text inside a plain string or template literal, or undefined for anything computed. */
 function unquote(s) {
   const q = s?.[0];
-  if ((q !== '"' && q !== "'" && q !== "`") || s.at(-1) !== q || (q === "`" && s.includes("${"))) return undefined;
-  return s.slice(1, -1);
+  if ((q !== '"' && q !== "'" && q !== "`") || s.length < 2 || s.at(-1) !== q || (q === "`" && s.includes("${"))) return undefined;
+  const inner = s.slice(1, -1);
+  // "a" + name + "b" starts and ends with a quote too. A second quote that is not escaped gives it away.
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] === "\\") i++;
+    else if (inner[i] === q) return undefined;
+  }
+  return inner;
 }
 
 /** True when every named specifier is marked `type`: import { type A, type B } from "x". */
@@ -35,24 +41,34 @@ function kindOf(clause) {
   return "value";
 }
 
+/**
+ * Biome fills these fields in even for half-typed code. One that is missing means a Biome release renamed it, and
+ * every import of that form would pass unchecked, so stop instead.
+ */
+function need(value, field) {
+  if (value === undefined || value === null) throw new Error(`boundaries: this Biome version has no "${field}" where imports are read, so nothing can be checked. Please report this.`);
+  return value;
+}
+
 /** [node to highlight, specifier, "value" | "type"] or undefined. */
 function read(node, callees) {
   switch (node.kind) {
     case "JS_MODULE_SOURCE": {
-      const parent = node.parent;
-      if (!parent || parent.kind === "TS_EXTERNAL_MODULE_DECLARATION") return undefined; // declare module "x" {}
+      const parent = need(node.parent, "parent");
+      if (parent.kind === "TS_EXTERNAL_MODULE_DECLARATION") return undefined; // declare module "x" {}
       const clause = parent.kind === "TS_EXTERNAL_MODULE_REFERENCE" ? parent.parent : parent; // import a = require("x")
-      return [node, unquote(node.text), kindOf(clause ?? parent)];
+      return [node, unquote(need(node.text, "text")), kindOf(clause ?? parent)];
     }
     case "TS_IMPORT_TYPE": {
-      const arg = node.arguments?.argument;
+      const arg = need(node.arguments, "arguments").argument;
       return arg && [arg, unquote(arg.text), "type"];
     }
     case "JS_CALL_EXPRESSION":
-      if (!callees.includes(node.callee?.text)) return undefined;
+      // Without spaces, so that a call broken over two lines still counts.
+      if (!callees.includes(String(need(node.callee, "callee").text).replace(/\s+/g, ""))) return undefined;
     // falls through
     case "JS_IMPORT_CALL_EXPRESSION": {
-      const arg = node.arguments?.args?.[0];
+      const arg = need(need(node.arguments, "arguments").args, "args")[0];
       return arg && [arg, unquote(arg.text), "value"];
     }
   }
@@ -62,6 +78,7 @@ function read(node, callees) {
 export function boundaries(config, project) {
   const compiled = compile(config, project);
   const root = findRoot(callerDir(), config.root);
+  compiled.anyCase = root[1] === ":";
   const kinds = ["JS_MODULE_SOURCE", "JS_IMPORT_CALL_EXPRESSION", "TS_IMPORT_TYPE"];
   if (compiled.callees.length) kinds.push("JS_CALL_EXPRESSION");
   let lastPath; // a file's imports come one after another
@@ -74,11 +91,12 @@ export function boundaries(config, project) {
       if (ctx.filePath !== lastPath) {
         lastPath = ctx.filePath;
         file = relativeTo(root, lastPath);
+        if (file !== undefined && root[1] === ":") file = listed(compiled, file);
       }
       if (file === undefined) return;
       const message = check(compiled, file, found[1], found[2]);
       if (message) return registerDiagnostic(found[0], compiled.severity, message);
-      const gap = unseen(compiled, file, found[1]);
+      const gap = unseen(compiled, file, found[1], found[2]);
       if (gap) registerDiagnostic(found[0], compiled.severity, gap);
     },
   });

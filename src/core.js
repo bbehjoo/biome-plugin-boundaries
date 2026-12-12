@@ -102,6 +102,14 @@ function keys(obj, allowed, where) {
 export function compile(config, project = {}) {
   if (!config || typeof config !== "object") throw new Error("boundaries: pass a config object");
   keys(config, ["root", "layers", "rules", "default", "severity", "typeImports", "aliases", "external", "callees", "message"], "the config");
+  const plain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const strings = (v) => Array.isArray(v) && v.every((x) => typeof x === "string" && x);
+  if (config.layers !== undefined && !plain(config.layers)) throw new Error('boundaries: layers must be an object of names and globs, such as { domain: "src/domain/**" }');
+  if (config.rules !== undefined && !Array.isArray(config.rules)) throw new Error("boundaries: rules must be a list, such as [{ from: \"app\", allow: \"shared\" }]");
+  if (config.callees !== undefined && !strings(config.callees)) throw new Error('boundaries: callees must be a list of names, such as ["jest.mock"]');
+  if (config.external !== undefined && typeof config.external !== "string" && !strings(config.external)) throw new Error('boundaries: external must be a glob or a list of globs, such as ["$app/**"]');
+  if (config.aliases !== undefined && !plain(config.aliases)) throw new Error('boundaries: aliases must be an object, such as { "@/*": "src/*" }');
+  if (config.message !== undefined && typeof config.message !== "string") throw new Error("boundaries: message must be text");
   const layers = [];
   for (const [name, raw] of Object.entries(config.layers ?? {})) {
     const def = typeof raw === "string" || Array.isArray(raw) ? { files: raw } : raw;
@@ -126,7 +134,9 @@ export function compile(config, project = {}) {
   const typeImports = config.typeImports ?? "check";
   if (typeImports !== "check" && typeImports !== "ignore") throw new Error(`boundaries: typeImports must be "check" or "ignore"`);
   const rules = (config.rules ?? []).map((r, i) => {
+    if (!plain(r)) throw new Error(`boundaries: rules[${i}] must be an object, such as { from: "app", allow: "shared" }`);
     keys(r, ["from", "allow", "deny", "kind", "message"], `rules[${i}]`);
+    if (r.message !== undefined && typeof r.message !== "string") throw new Error(`boundaries: rules[${i}].message must be text`);
     if (r.kind && r.kind !== "type" && r.kind !== "value") throw new Error(`boundaries: rules[${i}].kind must be "type" or "value"`);
     if (r.from === undefined) throw new Error(`boundaries: rules[${i}] needs "from"`);
     return {
@@ -147,7 +157,7 @@ export function compile(config, project = {}) {
     typeImports,
     message: config.message,
     severity: config.severity ?? "error",
-    callees: config.callees ?? ["require"],
+    callees: [...new Set(["require", ...(config.callees ?? [])])],
     aliases: Object.entries(config.aliases ?? {}).map(splitStar),
     scopes,
     // Nearest package.json first, as Node does for "#" imports.
@@ -156,6 +166,7 @@ export function compile(config, project = {}) {
     external: list(config.external).map((g) => globToRegExp(g)),
     packages: Object.fromEntries(Object.entries(project.packages ?? {}).map(([name, p]) => [name, { dir: p.dir, exports: Object.entries(p.exports ?? {}).map(splitStar) }])),
     files: new Set(project.files),
+    anyCase: false, // set for a Windows drive, where Src/A.ts and src/a.ts are one file
     layerCache: new Map(),
     pathCache: new Map(),
     aliveCache: new Map(),
@@ -239,7 +250,7 @@ export function targets(c, fromFile, spec) {
     const sub = spec.slice(name.length + 1);
     const exported = matchAlias(pkg.exports, sub ? `./${sub}` : ".");
     if (exported) out.push({ paths: known(exported.paths), sure: true });
-    else out.push({ paths: sub ? [`${pkg.dir}/${sub}`, `${pkg.dir}/src/${sub}`] : [`${pkg.dir}/src/index`, `${pkg.dir}/index`], sure: true, pkg });
+    else out.push({ paths: known(sub ? [`${pkg.dir}/${sub}`, `${pkg.dir}/src/${sub}`] : [`${pkg.dir}/src/index`, `${pkg.dir}/index`]), sure: true, pkg });
   }
   if (scope?.baseUrl !== undefined) {
     const p = join(scope.baseUrl, spec);
@@ -258,7 +269,7 @@ function alive(c, alias) {
 }
 
 function layered(c, pkg) {
-  if (!c.aliveCache.has(pkg)) c.aliveCache.set(pkg, [...c.files].some((f) => f.startsWith(`${pkg.dir}/`) && layerOf(c, f)));
+  if (!c.aliveCache.has(pkg)) c.aliveCache.set(pkg, [...c.files].some((f) => (pkg.dir === "" || f.startsWith(`${pkg.dir}/`)) && layerOf(c, f)));
   return c.aliveCache.get(pkg);
 }
 
@@ -292,6 +303,8 @@ function trace(c, fromFile, spec) {
     for (const p of paths) {
       for (const file of candidates(p)) {
         if (c.files.has(file)) return [layerOf(c, file)].filter(Boolean);
+        const other = c.anyCase && listed(c, file);
+        if (other && other !== file) return [layerOf(c, other)].filter(Boolean);
       }
     }
   }
@@ -303,8 +316,11 @@ function trace(c, fromFile, spec) {
   return undefined;
 }
 
+// A stylesheet or a picture is that file and nothing else. "./theme.css" is not guessed to be theme.css.tsx.
+const ASSET = /\.(?:css|scss|sass|less|styl|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|eot|otf|mp[34]|webm|wav|ogg|pdf|txt|csv|ya?ml|toml|html?|graphql|gql|md|mdx|wasm|node|json)$/i;
+
 function firstLayer(c, path) {
-  if (!c.pathCache.has(path)) c.pathCache.set(path, find(c, candidates(path), [`${path}.ts`, `${path}/index.ts`]));
+  if (!c.pathCache.has(path)) c.pathCache.set(path, find(c, ASSET.test(path) ? [path] : candidates(path), [`${path}.ts`, `${path}/index.ts`]));
   return c.pathCache.get(path);
 }
 
@@ -312,7 +328,8 @@ function firstLayer(c, path) {
 export function verdict(c, from, to, kind) {
   const same = from.name === to.name;
   if (same && !(from.isolate && from.instance !== to.instance)) return undefined;
-  let allowed = c.fallback === "allow";
+  // Two folders of one isolated layer stay apart whatever the default is. Only a rule that allows them joins them.
+  let allowed = !same && c.fallback === "allow";
   let by;
   const has = (names, n) => names.includes(n) || names.includes("*");
   for (const r of c.rules) {
@@ -353,9 +370,17 @@ export function check(c, file, spec, kind) {
  * A message when nothing tells where an import leads: no file, no layer and no declared dependency. Passing it in
  * silence would look like a clean result.
  */
-export function unseen(c, file, spec) {
+export function unseen(c, file, spec, kind) {
+  if (kind === "type" && c.typeImports === "ignore") return undefined;
   if (!layerOf(c, file) || trace(c, file, spec)) return undefined;
   return `Boundaries cannot tell where "${spec}" leads, so it was not checked. If it is part of this project, add it to "aliases" in the config. If not, add it to "external", or to the dependencies in package.json. Then run "npx biome-boundaries sync".`;
+}
+
+/** The file as sync listed it. On Windows a path can arrive in another case than on disk, as from `biome check SRC`. */
+export function listed(c, file) {
+  if (c.files.has(file)) return file;
+  c.lower ??= new Map([...c.files].map((f) => [f.toLowerCase(), f]));
+  return c.lower.get(file.toLowerCase()) ?? file;
 }
 
 /** Root-relative path, or undefined when the file is outside the root. */

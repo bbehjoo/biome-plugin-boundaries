@@ -9,17 +9,20 @@ export const NAME = "biome-plugin-boundaries";
 export const BIOME = process.env.BIOME_BIN ?? path.join(repo, "node_modules/@biomejs/biome/bin/biome");
 
 /** Copy a fixture next to a real copy of the package, the way an install lays it out. */
-export function setup(fixture, name = fixture) {
+export function setup(fixture, name = fixture, git = true) {
   const dir = path.join(work, name);
   rmSync(dir, { recursive: true, force: true });
   cpSync(path.join(repo, "test/fixtures", fixture), dir, { recursive: true });
   const pkg = path.join(dir, "node_modules", NAME);
   mkdirSync(pkg, { recursive: true });
   for (const f of ["package.json", "src", "bin"]) cpSync(path.join(repo, f), path.join(pkg, f), { recursive: true });
+  // A repository of its own, as a real project is. Without it git lists no files here, because .work is ignored.
+  if (git) execFileSync("git", ["init", "-q"], { cwd: dir });
   return dir;
 }
 
-export const sync = (dir, ...args) => spawnSync(process.execPath, [path.join(repo, "bin/biome-boundaries.js"), "sync", ...args], { cwd: dir, encoding: "utf8" });
+export const cli = (dir, ...args) => spawnSync(process.execPath, [path.join(repo, "bin/biome-boundaries.js"), ...args], { cwd: dir, encoding: "utf8" });
+export const sync = (dir, ...args) => cli(dir, "sync", ...args);
 
 export function biome(dir, ...args) {
   const [cmd, pre] = BIOME.endsWith(".exe") ? [BIOME, []] : [process.execPath, [BIOME]];

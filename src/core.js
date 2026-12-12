@@ -1,6 +1,8 @@
 // Pure logic: no Biome or Node APIs, because this file runs inside Biome's JS engine (no fs, process or console).
 
-const EXTS = ["ts", "tsx", "d.ts", "mts", "cts", "js", "jsx", "mjs", "cjs", "json", "vue", "svelte", "astro"];
+// What TypeScript tries for a path without an extension, in its order, then what other tools add.
+const EXTS = ["ts", "tsx", "d.ts", "js", "jsx"];
+const MORE = ["mts", "cts", "mjs", "cjs", "json", "vue", "svelte", "astro"];
 const KNOWN_EXT = /\.(?:[cm]?[jt]sx?|json|vue|svelte|astro|css|scss|less|svg|png|graphql|gql|md|mdx|wasm|node)$/;
 // TypeScript lets you write the output extension for a source file: "./a.js" means a.ts.
 const JS_TO_TS = { js: ["ts", "tsx", "d.ts", "js", "jsx"], jsx: ["tsx", "jsx"], mjs: ["mts", "mjs"], cjs: ["cts", "cjs"] };
@@ -203,12 +205,18 @@ export function layerOf(c, file) {
 
 /** Every file a path could mean, in the order TypeScript tries them. */
 export function candidates(path) {
+  // "./", "." and "../x/" can only be a folder. A path ending in "/" says so.
+  const base = path.replace(/\/$/, "");
+  const index = (exts) => exts.map((e) => (base ? `${base}/index.${e}` : `index.${e}`));
+  if (path.endsWith("/") || path === "") return [...index(EXTS), ...index(MORE)];
   const out = [];
   const ext = /\.([cm]?jsx?)$/.exec(path);
   if (ext) for (const e of JS_TO_TS[ext[1]]) out.push(path.slice(0, -ext[1].length) + e);
   else if (KNOWN_EXT.test(path)) out.push(path);
   for (const e of EXTS) out.push(`${path}.${e}`);
-  for (const e of EXTS) out.push(path ? `${path}/index.${e}` : `index.${e}`);
+  out.push(...index(EXTS));
+  for (const e of MORE) out.push(`${path}.${e}`);
+  out.push(...index(MORE));
   if (/\.[^/.]+$/.test(path)) out.push(path); // any other kind of file
   return out;
 }
@@ -234,7 +242,8 @@ export function targets(c, fromFile, spec) {
   const known = (paths) => paths.map(at).filter((p) => p !== undefined);
   if (/^\.\.?(?:\/|$)/.test(spec)) {
     const p = join(dirname(fromFile), spec);
-    return p === undefined ? [] : [{ paths: [p], sure: true }];
+    const folder = /(?:^|\/)\.\.?$|\/$/.test(spec);
+    return p === undefined ? [] : [{ paths: [folder ? `${p}/` : p], sure: true }];
   }
   const out = [];
   const inline = matchAlias(c.aliases, spec);
@@ -368,8 +377,22 @@ function trace(c, fromFile, spec) {
 // A stylesheet or a picture is that file and nothing else. "./theme.css" is not guessed to be theme.css.tsx.
 const ASSET = /\.(?:css|scss|sass|less|styl|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|eot|otf|mp[34]|webm|wav|ogg|pdf|txt|csv|ya?ml|toml|html?|graphql|gql|md|mdx|wasm|node|json)$/i;
 
+/** True when some file or folder sync listed lies inside this path, so that it is a folder. */
+function isFolder(c, path) {
+  if (!c.dirs) {
+    c.dirs = new Set(c.folders);
+    for (const f of [...c.files, ...c.folders]) for (let d = dirname(f); d && !c.dirs.has(`${d}\0`); d = dirname(d)) c.dirs.add(d).add(`${d}\0`);
+  }
+  return c.dirs.has(path);
+}
+
 function firstLayer(c, path) {
-  if (!c.pathCache.has(path)) c.pathCache.set(path, find(c, ASSET.test(path) ? [path] : candidates(path), [`${path}.ts`, `${path}/index.ts`]));
+  if (!c.pathCache.has(path)) {
+    const base = path.replace(/\/$/, "");
+    // A file that git ignores is guessed to be a file, unless the path ends in "/" or sync saw a folder there.
+    const one = path.endsWith("/") || isFolder(c, base) ? [`${base}/index.ts`] : [`${base}.ts`];
+    c.pathCache.set(path, find(c, ASSET.test(base) ? [base] : candidates(path), one));
+  }
   return c.pathCache.get(path);
 }
 

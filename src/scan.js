@@ -7,7 +7,8 @@ import { candidates, globToRegExp } from "./core.js";
 
 const SOURCE = /\.(?:[cm]?[jt]sx?|json|vue|svelte|astro)$/;
 const DEPENDENCIES = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
-const CONDITIONS = ["source", "development", "types", "import", "module", "default", "node", "browser", "require"];
+// The conditions TypeScript uses when it resolves a package, plus any listed in tsconfig "customConditions".
+const CONDITIONS = ["types", "import", "require", "node", "module-sync", "default"];
 
 /** JSON with comments and trailing commas. String aware, because "@/*" looks like a comment. */
 export function parseJsonc(text) {
@@ -93,6 +94,7 @@ function readTsconfig(root, file, warn, leaf = path.dirname(file), seen = new Se
   // null switches an inherited setting off.
   if (o.baseUrl === null) delete result.baseUrl;
   else if (typeof o.baseUrl === "string") result.baseUrl = resolve(o.baseUrl);
+  if (Array.isArray(o.customConditions)) result.customConditions = o.customConditions.filter((c) => typeof c === "string");
   if (o.paths === null) delete result.paths;
   else if (o.paths && typeof o.paths === "object") Object.assign(result, { paths: o.paths, pathsDir: dir });
   return result;
@@ -101,9 +103,10 @@ function readTsconfig(root, file, warn, leaf = path.dirname(file), seen = new Se
 /** Targets relative to the root. They count from baseUrl if there is one, wherever the paths were written. */
 function aliasesOf(root, file, warn) {
   const leaf = path.dirname(file);
-  const { baseUrl, paths, pathsDir } = readTsconfig(root, file, warn);
+  const { baseUrl, paths, pathsDir, customConditions } = readTsconfig(root, file, warn);
   const at = (t) => rel(root, path.resolve(baseUrl ?? pathsDir, t.replace(/^\$\{configDir\}/, () => leaf)));
   return {
+    customConditions: customConditions ?? [],
     baseUrl: baseUrl === undefined ? undefined : rel(root, baseUrl),
     paths: Object.fromEntries(Object.entries(paths ?? {}).map(([k, v]) => [k, [v].flat().filter((t) => typeof t === "string").map(at)])),
   };
@@ -148,13 +151,12 @@ function tsconfigs(files, read) {
   return out;
 }
 
-/** First target in an exports/imports value that is a source file we can see. */
-function pick(value, exists) {
+/** The first target in an exports/imports value that passes `exists`, taking conditions in the order the package lists them, as Node and TypeScript do. */
+function pick(value, exists, active = CONDITIONS) {
   if (typeof value === "string") return exists(value) ? value : undefined;
-  if (Array.isArray(value)) return value.map((v) => pick(v, exists)).find(Boolean);
+  if (Array.isArray(value)) return value.map((v) => pick(v, exists, active)).find(Boolean);
   if (value && typeof value === "object") {
-    const order = [...CONDITIONS.filter((c) => c in value), ...Object.keys(value).filter((c) => !CONDITIONS.includes(c))];
-    return order.map((c) => pick(value[c], exists)).find(Boolean);
+    return Object.keys(value).filter((c) => active.includes(c)).map((c) => pick(value[c], exists, active)).find(Boolean);
   }
 }
 
@@ -247,8 +249,10 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
   };
   const scopes = new Map();
   const scope = (dir) => scopes.get(dir) ?? scopes.set(dir, { dir, paths: {} }).get(dir);
+  const active = [...CONDITIONS];
   for (const [dir, f] of tsconfigs(files, read)) {
-    const { paths, baseUrl } = aliasesOf(root, path.join(root, f), warn);
+    const { paths, baseUrl, customConditions } = aliasesOf(root, path.join(root, f), warn);
+    for (const c of customConditions) if (!active.includes(c)) active.push(c);
     const s = scope(dir);
     s.paths = { ...paths, ...s.paths };
     if (baseUrl !== undefined) s.baseUrl ??= baseUrl;
@@ -272,9 +276,9 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
     const own = {};
     for (const [key, value] of Object.entries(pkg.imports ?? {})) {
       // One that leads to no file is kept, so that using it is reported and not passed over.
-      const target = pick(value, exists) ?? pick(value, (p) => p.startsWith("./"));
+      const target = pick(value, exists, active) ?? pick(value, (p) => p.startsWith("./"), active);
       if (target) own[key] = [at(target)];
-      else if (pick(value, () => true)) dependencies.add(key.split("/")[0]);
+      else if (pick(value, () => true, active)) dependencies.add(key.split("/")[0]);
     }
     imports.push({ dir, imports: own });
     for (const kind of DEPENDENCIES) {
@@ -302,7 +306,7 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
       return rest && !rest.includes("*") ? ["./src/", "./lib/", "./"].flatMap((d) => candidates(d + rest)).find((f) => has.has(at(f))) : undefined;
     };
     for (const [key, value] of Object.entries(table)) {
-      const target = pick(value, exists) ?? pick(value, (p) => source(p)) ?? (key === "." ? ["source", "types", "module", "main"].map((k) => dotted(pkg[k])).find((p) => p && (exists(p) || source(p))) : undefined);
+      const target = pick(value, exists, active) ?? pick(value, (p) => source(p), active) ?? (key === "." ? ["source", "types", "module", "main"].map((k) => dotted(pkg[k])).find((p) => p && (exists(p) || source(p))) : undefined);
       if (target) (entry.exports ??= {})[key] = at(exists(target) ? target : source(target));
     }
     // Two packages of one name: a test fixture is usually deeper than the real one.

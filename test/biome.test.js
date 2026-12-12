@@ -389,6 +389,39 @@ test("tsconfig paths and package.json imports into code that git ignores", () =>
   assert.deepEqual(untraced(typo), ["#styled-system/css", "@gen/client"]);
 });
 
+test("an import of a folder goes to its index, not to a file of the same name beside it", () => {
+  const tree = { "src/domain.ts": "export const legacy = 1;\n", "src/domain/index.ts": `import "../infra";\n`, "src/infra/index.ts": `import "../domain/";\nimport "..";\n`, "src/index.ts": "", "src/ui.ts": "", "src/ui/button.ts": `import "./";\nimport ".";\n`, "src/ui/index.ts": "" };
+  const r = check(tiny("folder-spec", `{ layers: { domain: "src/domain", infra: "src/infra", ui: "src/ui", top: "src/*.ts" }, rules: [{ from: ["domain", "infra"], allow: "top" }] }`, undefined, tree));
+  // src/domain/a.ts is the fixture's own import of infra.
+  assert.deepEqual(r.found.map((d) => `${d.file}:${d.line}`).sort(), ["src/domain/a.ts:1", "src/domain/index.ts:1", "src/infra/index.ts:1"]);
+});
+
+test("a file that git ignores is not taken for a folder", () => {
+  const tree = { ".gitignore": "*.generated.ts\n", "src/features/graphql.generated.ts": "", "src/features/cart/index.ts": `import type { Q } from "../graphql.generated";\nimport "../pay";\n`, "src/features/pay/index.ts": "" };
+  const r = check(tiny("ignored-file", `{ layers: { features: { files: "src/features/*/**", isolate: true } } }`, undefined, tree));
+  assert.deepEqual(r.found.map((d) => `${d.file}:${d.line}`), ["src/features/cart/index.ts:2"]);
+});
+
+test("export conditions are taken in the package's own order, as TypeScript does", () => {
+  const tree = {
+    "package.json": { name: "root", private: true, workspaces: ["packages/*"] },
+    "packages/alpha/package.json": { name: "@ws/alpha", exports: { ".": { import: "./src/util.ts", types: "./src/index.ts" }, "./pay": { development: "./src/pay/index.ts", default: "./src/index.ts" } } },
+    "packages/alpha/src/util.ts": "", "packages/alpha/src/index.ts": "", "packages/alpha/src/pay/index.ts": "",
+    "src/domain/a.ts": `import "@ws/alpha";\nimport "@ws/alpha/pay";\n`,
+  };
+  const layers = `{ layers: { domain: "src/domain/**", util: "packages/alpha/src/util.ts", pay: "packages/alpha/src/pay/**", alpha: "packages/alpha/**" }, rules: [{ from: "domain", allow: "alpha" }] }`;
+  assert.deepEqual(check(tiny("conditions", layers, undefined, tree)).found.map((d) => `${d.line} ${/layer "(\w+)"\./.exec(d.message)?.[1]}`), ["1 util"]);
+  // A condition named in tsconfig's customConditions counts, in the package's order.
+  const custom = { ...tree, "tsconfig.json": { compilerOptions: { customConditions: ["development"] } } };
+  assert.deepEqual(check(tiny("conditions-custom", layers, undefined, custom)).found.map((d) => `${d.line} ${/layer "(\w+)"\./.exec(d.message)?.[1]}`), ["1 util", "2 pay"]);
+});
+
+test("TypeScript's extensions come first, and a folder before other kinds of file", () => {
+  const tree = { "src/infra/util.mts": "", "src/infra/util.js": "", "src/data.json": "{}", "src/data/index.ts": "" };
+  const r = check(tiny("ext-order", `{ layers: { domain: "src/domain/**", js: "src/infra/util.js", mts: "src/infra/util.mts", folder: "src/data/**", json: "src/data.json" }, default: "allow", rules: [{ from: "domain", deny: ["js", "folder"] }] }`, `import "../infra/util";\nimport "../data";\n`, tree));
+  assert.deepEqual(at(r), ["1", "2"]);
+});
+
 test("a folder name with a dot in it", () => {
   const tree = { "src/v1.2/a.ts": "", ".storybook/main.ts": "" };
   const r = check(tiny("dotted", `{ layers: { domain: "src/domain", v12: "src/v1.2", storybook: ".storybook" } }`, `import "../v1.2/a";\n`, tree));

@@ -130,6 +130,8 @@ Svelte file only the first script block is checked, and in an Astro file only th
   Ignore rules count only from the repository's own `.gitignore` files, not a personal global one.
 - **A tsconfig path whose fixed part is also an npm package,** such as `"config/*"` next to the `config` package: an import through it
   to a file git ignores is taken for the package and not checked.
+- **Package `exports`** are read as TypeScript reads them: conditions in the package's own order, counting `types`, `import`, `require`,
+  `node` and `default`, plus any in tsconfig's `customConditions`. A bundler that also reads `development` or `browser` may pick another file.
 - **Other workspace tools,** such as Rush, are not read. Their packages pass as npm packages. Name them in `aliases` to have them checked.
 - **Letter case:** on Windows a path or an import in another case than on disk is matched anyway. On macOS it is not, so `biome check SRC`
   there may match no layer.

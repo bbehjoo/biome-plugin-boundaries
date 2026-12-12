@@ -52,6 +52,21 @@ function insideRepository(dir) {
   }
 }
 
+/** Which of these folders, relative to the root, git ignores. Without git, the ones that are there. */
+export function ignoredFolders(root, dirs) {
+  if (!dirs.length) return [];
+  try {
+    const out = execFileSync("git", ["check-ignore", "--no-index", "-z", "--stdin"], { cwd: root, input: dirs.map((d) => `${d}/\0`).join(""), encoding: "utf8", stdio: ["pipe", "pipe", "ignore"] });
+    return out.split("\0").filter(Boolean).map((d) => d.replace(/\/$/, ""));
+  } catch (e) {
+    if (e.status === 1) return []; // none of them
+    return dirs.filter((d) => existsSync(path.join(root, d)));
+  }
+}
+
+/** The folder an alias target starts in: "generated/*" and "generated/index.ts" both give "generated". */
+export const targetFolder = (t) => String(t).replace(/^\.\//, "").split("*")[0].replace(/[^/]*$/, "").replace(/\/$/, "");
+
 /** compilerOptions after following "extends": baseUrl, paths, and the folder the paths were written in. */
 function readTsconfig(root, file, warn, leaf = path.dirname(file), seen = new Set()) {
   if (seen.has(file)) return {};
@@ -69,7 +84,7 @@ function readTsconfig(root, file, warn, leaf = path.dirname(file), seen = new Se
   for (const ext of [json?.extends ?? []].flat()) {
     const found = findExtended(dir, ext);
     if (found) result = { ...result, ...readTsconfig(root, found, warn, leaf, new Set(seen)) };
-    else warn(`could not find "${ext}", extended by ${rel(root, file)}`);
+    else warn(`could not find "${ext}", extended by ${rel(root, file)}${/^[.\\/]/.test(ext) ? "" : ". If it is a package, install the dependencies first"}`);
   }
   const o = json?.compilerOptions ?? {};
   // null switches an inherited setting off.
@@ -241,6 +256,7 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
   const dependencies = new Set();
   const packages = {};
   const aliased = [];
+  const declaredIn = new Map(); // name -> the folders whose package.json lists it
   const asked = new Map(); // name -> who depends on it, and whether on a folder of this repository
   const homesOf = new Map(); // package -> the folders it belongs to
   for (const f of files.filter((f) => /(^|\/)package\.json$/.test(f))) {
@@ -261,6 +277,7 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
     for (const kind of DEPENDENCIES) {
       for (const [name, version] of Object.entries(pkg[kind] ?? {})) {
         dependencies.add(name);
+        declaredIn.set(name, [...(declaredIn.get(name) ?? []), dir]);
         if (realName(version)) aliased.push([name, realName(version)]);
         // A peer range installs nothing, so it does not say which copy the folder gets.
         if (kind !== "peerDependencies") asked.set(name, [...(asked.get(name) ?? []), { dir, ours: /^(?:workspace|file|link|portal):/.test(version) }]);
@@ -303,7 +320,14 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
   // Where a bare name like "images/logo.png" can be a file of the project, the other kinds of file are needed as well.
   const open = [...scopes.values()].flatMap((s) => [s.baseUrl, ...(s.paths["*"] ?? []).map((t) => t.split("*")[0].replace(/\/$/, ""))]).filter((d) => d !== undefined && !d.startsWith(".."));
   const asset = (f) => open.some((d) => d === "" || f.startsWith(`${d}/`));
+  const pathKeys = [...new Set([...scopes.values()].flatMap((s) => Object.keys(s.paths)))].filter((key) => key !== "*");
+  const matches = (key, name) => (key.includes("*") ? `${name}/`.startsWith(key.split("*")[0]) || name.startsWith(key.split("*")[0]) : key === name || key.startsWith(`${name}/`));
   const codeFolders = new Set(files.filter((f) => SOURCE.test(f)).map(dirOf));
+  // Aliases in tsconfig or package.json "imports" that lead to code git ignores, such as Panda's styled-system: known, not typos.
+  // Whether git ignores a path does not depend on the code having been generated yet, so every machine writes the same file.
+  const targets = [...scopes.values()].flatMap((s) => Object.values(s.paths).flat()).concat(imports.flatMap((i) => Object.values(i.imports).flat()));
+  const empty = [...new Set(targets.map(targetFolder))].filter((d) => d && !d.startsWith("..") && !files.some((f) => f.startsWith(`${d}/`)));
+  const generated = ignoredFolders(root, empty);
   return {
     // A nested scope with no paths of its own still blocks the parent's, as in TypeScript, so keep it.
     scopes: [...scopes.values()].filter((s) => s.dir !== "" || Object.keys(s.paths).length || s.baseUrl !== undefined),
@@ -311,10 +335,12 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
     packages,
     // A name that is always a package of ours is not a dependency. One that some folders take from the registry is both.
     dependencies: [...dependencies].filter((name) => !Object.hasOwn(packages, name) || packages[name].elsewhere).sort(),
+    // A dependency that a tsconfig path also matches, such as "@acme/ui" under "@acme/*": which package.json files list it.
+    shadowed: Object.fromEntries([...declaredIn].filter(([name]) => pathKeys.some((key) => matches(key, name))).map(([name, dirs]) => [name, [...new Set(dirs)].sort()])),
     // Without the generated file, or writing it would make it out of date.
     files: files.filter((f) => (SOURCE.test(f) || asset(f)) && path.posix.basename(f) !== GENERATED),
     // An alias may lead to a folder of pictures or styles, which the list above leaves out.
-    folders: [...new Set(files.filter((f) => !SOURCE.test(f)).map(dirOf))].filter((d) => d && !codeFolders.has(d)).sort(),
+    folders: [...new Set([...files.filter((f) => !SOURCE.test(f)).map(dirOf), ...generated])].filter((d) => d && !codeFolders.has(d)).sort(),
   };
 }
 

@@ -20,9 +20,12 @@ release, so pin your Biome version.
 1. Install it.
 
    ```console
-   $ npm install --save-dev --save-exact @biomejs/biome
+   $ npm install --save-dev --save-exact @biomejs/biome@latest
    $ npm install --save-dev biome-plugin-boundaries
    ```
+
+   If you had an older Biome, run `npx biome migrate --write` next. If there is no `biome.json` yet, `npx biome init` makes one. With
+   pnpm use `pnpm add -D -w`, with Yarn `yarn add -D`.
 
 2. Create `boundaries.config.mjs` next to `biome.json`.
 
@@ -89,7 +92,8 @@ Globs know `**`, `*`, `?` and `{a,b}`. A folder name alone means everything in i
 
 Biome loads the config as well, so it can import other JavaScript files but not Node's modules.
 
-Suppress one import with `// biome-ignore lint/plugin/boundary: reason`.
+Suppress one import with `// biome-ignore lint/plugin/boundary: reason`, or a whole file with `// biome-ignore-all lint/plugin/boundary: reason`
+at its top. Files in no layer are not checked at all. `plugins: []` in an override does not switch the plugin off for those files.
 
 ## What it checks
 

@@ -245,7 +245,7 @@ test("a nested folder keeps the aliases of the root", () => {
 });
 
 test("aliases that lead nowhere", () => {
-  refused("dead-alias", `{ ${LAYERS}, aliases: { "@/*": "scr/*" } }`, /Alias "@\/\*": no file that git lists lies under "scr\/\*", and the path does not exist/);
+  refused("dead-alias", `{ ${LAYERS}, aliases: { "@/*": "scr/*" } }`, /Alias "@\/\*": no file that git lists lies under "scr\/\*", and git does not ignore it either/);
   const r = check(tiny("dead-paths", `{ ${LAYERS} }`, `import "@/infra/db";\nimport "#app/infra/db.js";\nimport "$lib/x";\n`, { "tsconfig.json": { extends: "./.svelte-kit/tsconfig.json", compilerOptions: { paths: { "@/*": ["./scr/*"] } } }, "package.json": { imports: { "#app/*": "./dist/*" } } }));
   assert.deepEqual(untraced(r), ["@/infra/db", "#app/infra/db.js", "$lib/x"]);
 });
@@ -345,12 +345,25 @@ test("a tsconfig path that finds no file leaves a package of that name to npm", 
   assert.deepEqual(r.found.map((d) => `${d.line} ${d.message.slice(0, 24)}`), ['3 Layer "libs" (libs/domai', '4 Layer "libs" (libs/domai']);
 });
 
+test("the npm fallback needs the package listed above the file, and no project folder where the path leads", () => {
+  // A fixture or an example that lists the name says nothing about the file being checked.
+  const config = { "tsconfig.json": { compilerOptions: { paths: { "config/*": ["./src/config/*"] } } }, "src/config/settings.ts": "", ".gitignore": "src/config/generated/\n", "test/fixtures/old/package.json": { dependencies: { config: "3" } } };
+  const layers = `{ layers: { domain: "src/domain/**", cfg: "src/config/**" } }`;
+  assert.deepEqual(at(check(tiny("fallback-fixture", layers, `import "config/generated/env";\n`, config))), ["1"]);
+  // A barrel that git ignores, in a folder that is there: the project's own, though an example asks npm for the name.
+  const nx = { "tsconfig.json": { compilerOptions: { paths: { "@acme/*": ["libs/*/src/index.ts"] } } }, ".gitignore": "libs/api/src/index.ts\n", "libs/api/src/client.ts": "", "libs/domain/src/a.ts": `import "@acme/api";\n`, "examples/demo/package.json": { dependencies: { "@acme/api": "^1.0.0" } }, "package.json": { dependencies: { "@acme/api": "^1.0.0" } } };
+  assert.deepEqual(check(tiny("fallback-barrel", `{ layers: { libs: { files: "libs/*/**", isolate: true } } }`, undefined, nx)).found.map((d) => d.file), ["libs/domain/src/a.ts"]);
+});
+
 test('"*" in a rule does not join the folders of an isolated layer', () => {
   const tree = { "src/entities/user/a.ts": `import "../post/b";\n`, "src/entities/post/b.ts": "", "src/features/x/a.ts": `import "../y/b";\n`, "src/features/y/b.ts": "", "src/app/a.ts": "" };
   const layers = `layers: { entities: { files: "src/entities/*/**", isolate: true }, features: { files: "src/features/*/**", isolate: true }, app: "src/app/**" }`;
   const files = (rules) => check(tiny(`star-${rules.length}`, `{ ${layers}, rules: ${rules} }`, undefined, tree)).found.map((d) => d.file);
   assert.deepEqual(files(`[{ from: "*", allow: "entities" }, { from: "features", allow: "*", deny: "app" }]`), ["src/entities/user/a.ts", "src/features/x/a.ts"]);
   assert.deepEqual(files(`[{ from: "entities", allow: "entities" }]`), ["src/features/x/a.ts"]);
+  // Later rules win, "*" included, when they deny.
+  assert.deepEqual(files(`[{ from: "entities", allow: "entities" }, { from: "entities", deny: "*" }]`), ["src/entities/user/a.ts", "src/features/x/a.ts"]);
+  assert.deepEqual(files(`[{ from: "entities", allow: "entities" }, { from: "*", deny: "entities" }, {}]`.replace(", {}", "")), ["src/entities/user/a.ts", "src/features/x/a.ts"]);
 });
 
 test("aliases to pictures, styles and generated code", () => {
@@ -365,6 +378,17 @@ test("aliases to pictures, styles and generated code", () => {
   assert.deepEqual(at(check(tiny("alias-assets-layered", layered, source, tree))), ["1", "3"]);
 });
 
+test("tsconfig paths and package.json imports into code that git ignores", () => {
+  // Panda's styled-system, Prisma's client: generated, ignored, part of the project. Before and after it is generated.
+  const tree = { ".gitignore": "styled-system/\ngen/\n", "package.json": { name: "tiny", type: "module", imports: { "#styled-system/*": "./styled-system/*" } }, "tsconfig.json": { compilerOptions: { paths: { "@gen/*": ["./gen/*"] } } } };
+  const source = `import "#styled-system/css";\nimport "@gen/client";\n`;
+  assert.deepEqual(check(tiny("ignored-before", `{ ${LAYERS} }`, source, tree)).found, []);
+  assert.deepEqual(check(tiny("ignored-after", `{ ${LAYERS} }`, source, { ...tree, "styled-system/css/index.mjs": "", "gen/client.ts": "" })).found, []);
+  // The same alias to a folder git does not ignore is a typo, and stays reported.
+  const typo = check(tiny("ignored-typo", `{ ${LAYERS} }`, source, { ...tree, ".gitignore": "" }));
+  assert.deepEqual(untraced(typo), ["#styled-system/css", "@gen/client"]);
+});
+
 test("a folder name with a dot in it", () => {
   const tree = { "src/v1.2/a.ts": "", ".storybook/main.ts": "" };
   const r = check(tiny("dotted", `{ layers: { domain: "src/domain", v12: "src/v1.2", storybook: ".storybook" } }`, `import "../v1.2/a";\n`, tree));
@@ -373,6 +397,7 @@ test("a folder name with a dot in it", () => {
 
 test("parentheses around the path, and an alias that is not a path", () => {
   assert.deepEqual(at(check(tiny("parens", `{ ${LAYERS} }`, `import(("../infra/db"));\nrequire( ("../infra/db") );\n`))), ["1", "2"]);
+  refused("alias-prefix-typo", `{ ${LAYERS}, aliases: { "@infra": "src/infr" } }`, /Alias "@infra": no file that git lists lies under "src\/infr"/);
   refused("alias-number", `{ ${LAYERS}, aliases: { "@/*": ["src/*", 5] } }`, /"@\/\*" must lead to a path/);
 });
 

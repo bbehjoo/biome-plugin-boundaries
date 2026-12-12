@@ -34,6 +34,15 @@ test("arguments", () => {
   assert.match(sync(dir, "--config", "gone.mjs").stderr, /There is no/);
 });
 
+test("an older Biome is named, with the way to update it", () => {
+  const dir = setup("layered", "sync-old-biome");
+  mkdirSync(path.join(dir, "node_modules/@biomejs/biome"), { recursive: true });
+  writeFileSync(path.join(dir, "node_modules/@biomejs/biome/package.json"), JSON.stringify({ name: "@biomejs/biome", version: "2.4.8" }));
+  const r = sync(dir);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /Biome 2\.4\.8 is installed, and JavaScript plugins need 2\.6\.5 or later[\s\S]*@biomejs\/biome@latest[\s\S]*biome migrate --write/);
+});
+
 test("help and version", () => {
   const dir = setup("tiny", "sync-help");
   const help = cli(dir, "--help");

@@ -171,6 +171,8 @@ export function compile(config, project = {}) {
     packages: Object.fromEntries(Object.entries(project.packages ?? {}).map(([name, p]) => [name, { dir: p.dir, elsewhere: p.elsewhere, here: p.here ?? [], exports: Object.entries(p.exports ?? {}).map(splitStar) }])),
     files: new Set(project.files),
     folders: project.folders ?? [], // folders that hold only pictures, styles and other files that are not code
+    shadowed: project.shadowed ?? {},
+    reachedCache: new Map(),
     anyCase: false, // set for a Windows drive, where Src/A.ts and src/a.ts are one file
     layerCache: new Map(),
     pathCache: new Map(),
@@ -298,6 +300,28 @@ const BUILTIN = new Set(
 );
 
 /** Known to be somebody else's: a declared dependency, a module of the runtime, a URL, or listed as external. */
+/** Listed by a package.json in the file's folder or one above it, which is where Node and TypeScript look. */
+function declaredAbove(c, spec, fromFile) {
+  const parts = spec.split("/");
+  const name = spec[0] === "@" ? parts.slice(0, 2).join("/") : parts[0];
+  return (c.shadowed[name] ?? []).some((dir) => dir === "" || fromFile.startsWith(`${dir}/`));
+}
+
+/**
+ * True when the path the alias gives leads into a folder of the project, below the alias's own fixed part: then the missing
+ * file is one git ignores or one made since sync, not a sign that the name means an npm package.
+ */
+function reached(c, place) {
+  return place.paths.some((p) => {
+    const fixed = place.alias.entry.targets.map((t) => join("", t.split("*")[0].replace(/[^/]*$/, ""))).filter((d) => d !== undefined);
+    for (let dir = dirname(p); dir && !fixed.some((f) => dir === f || f.startsWith(`${dir}/`)); dir = dirname(dir)) {
+      if (!c.reachedCache.has(dir)) c.reachedCache.set(dir, [...c.files].some((f) => f.startsWith(`${dir}/`)) || c.folders.some((d) => d === dir || d.startsWith(`${dir}/`)));
+      if (c.reachedCache.get(dir)) return true;
+    }
+    return false;
+  });
+}
+
 /** A dependency in some package.json, and not the project's own package of that name for this file. */
 function declared(c, spec, fromFile) {
   const parts = spec.split("/");
@@ -333,7 +357,7 @@ function trace(c, fromFile, spec) {
   }
   const guess = places.find((place) => place.sure);
   // "@acme/*" in tsconfig and the npm package @acme/design-system: no file of ours, so it is the package.
-  if (guess?.fallback && declared(c, bare, fromFile)) return [];
+  if (guess?.fallback && declared(c, bare, fromFile) && declaredAbove(c, bare, fromFile) && !reached(c, guess)) return [];
   const layers = guess ? guess.paths.map((p) => firstLayer(c, p)).filter(Boolean) : [];
   // Nothing to miss in a workspace package that no layer reaches into.
   if (guess?.pkg && !layers.length && !layered(c, guess.pkg)) return layers;
@@ -357,13 +381,13 @@ export function verdict(c, from, to, kind) {
   // "allow" joins them: { from: "*", allow: "entities" } is meant for the other layers.
   let allowed = !same && c.fallback === "allow";
   let by;
-  const has = (names, n) => names.includes(n) || (!same && names.includes("*"));
+  const has = (names, n) => names.includes(n) || names.includes("*");
   for (const r of c.rules) {
     if (!has(r.from, from.name) || (r.kind && r.kind !== kind)) continue;
     if (has(r.deny, to.name)) {
       allowed = false;
       by = r;
-    } else if (has(r.allow, to.name)) {
+    } else if (same ? r.from.includes(from.name) && r.allow.includes(to.name) : has(r.allow, to.name)) {
       allowed = true;
       by = undefined;
     }

@@ -242,6 +242,7 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
   const packages = {};
   const aliased = [];
   const asked = new Map(); // name -> who depends on it, and whether on a folder of this repository
+  const homesOf = new Map(); // package -> the folders it belongs to
   for (const f of files.filter((f) => /(^|\/)package\.json$/.test(f))) {
     const dir = dirOf(f);
     const pkg = read(f);
@@ -271,12 +272,7 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
     const homes = dir === "" ? (pkg.exports !== undefined ? [""] : undefined) : isLocal(dir, pkg.name);
     if (!pkg.name || typeof pkg.name !== "string" || homes === undefined) continue;
     const entry = { dir };
-    // A package.json outside those folders that wants this name in a version from the registry means the published one: a fixture
-    // with a workspace of its own may hold a package called "react". Nearer askers are kept too, because the nearest one decides.
-    const inside = (d) => homes.some((home) => home === "" || d === home || d.startsWith(`${home}/`));
-    const wants = asked.get(pkg.name) ?? [];
-    const elsewhere = wants.filter((w) => !w.ours && !inside(w.dir)).map((w) => w.dir);
-    if (elsewhere.length) Object.assign(entry, { elsewhere, here: wants.filter((w) => w.ours || inside(w.dir)).map((w) => w.dir) });
+    homesOf.set(entry, homes);
     const table = pkg.exports && typeof pkg.exports === "object" && Object.keys(pkg.exports).some((k) => k[0] === ".") ? pkg.exports : { ".": pkg.exports };
     const dotted = (p) => (typeof p === "string" ? (p.startsWith("./") ? p : `./${p}`) : undefined);
     // "./dist/esm/admin.js" that is not built yet most likely comes from "./src/admin.ts".
@@ -291,6 +287,15 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
     // Two packages of one name: a test fixture is usually deeper than the real one.
     const before = packages[pkg.name];
     if (!before || before.dir.split("/").length > dir.split("/").length) packages[pkg.name] = entry;
+  }
+  // Only now, when every package.json has been read. One outside a package's folders that wants its name in a version from the
+  // registry means the published one: a fixture with a workspace of its own may hold a package called "react". The askers that
+  // mean ours are kept too, because for each importing file the nearest asker decides.
+  for (const [name, entry] of Object.entries(packages)) {
+    const inside = (d) => homesOf.get(entry).some((home) => home === "" || d === home || d.startsWith(`${home}/`));
+    const wants = asked.get(name) ?? [];
+    const elsewhere = wants.filter((w) => !w.ours && !inside(w.dir)).map((w) => w.dir);
+    if (elsewhere.length) Object.assign(entry, { elsewhere, here: wants.filter((w) => w.ours || inside(w.dir)).map((w) => w.dir) });
   }
   // A second name for one of the project's own packages leads to the same files.
   for (const [alias, real] of aliased) if (Object.hasOwn(packages, real) && !Object.hasOwn(packages, alias)) packages[alias] = { dir: packages[real].dir, exports: packages[real].exports };

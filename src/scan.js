@@ -262,7 +262,8 @@ export function scan(root, { warn = () => {}, files = listFiles(root, warn) } = 
       for (const [name, version] of Object.entries(pkg[kind] ?? {})) {
         dependencies.add(name);
         if (realName(version)) aliased.push([name, realName(version)]);
-        asked.set(name, [...(asked.get(name) ?? []), { dir, ours: /^(?:workspace|file|link|portal):/.test(version) }]);
+        // A peer range installs nothing, so it does not say which copy the folder gets.
+        if (kind !== "peerDependencies") asked.set(name, [...(asked.get(name) ?? []), { dir, ours: /^(?:workspace|file|link|portal):/.test(version) }]);
         // @types/estree stands for "estree", and @types/babel__core for "@babel/core".
         const typed = /^@types\/(?:(.+)__)?(.+)$/.exec(name);
         if (typed) dependencies.add(typed[1] ? `@${typed[1]}/${typed[2]}` : typed[2]);

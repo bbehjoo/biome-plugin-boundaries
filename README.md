@@ -119,6 +119,7 @@ Svelte file only the first script block is checked, and in an Astro file only th
   layers made of file patterns, such as `src/ui/**/*.tsx`, that guess can be wrong either way. Folder layers are not affected.
 - **A package of yours that is also on npm:** a folder outside its workspace whose package.json asks for a published version gets the
   published one, so its imports of that name are not checked. A folder that asks with `file:`, `link:` or `workspace:` gets yours.
+- **Two packages of one name,** as in two workspaces side by side that each have a `utils`: only the one nearer the top is known.
 - **Other workspace tools,** such as Rush, are not read. Their packages pass as npm packages. Name them in `aliases` to have them checked.
 - **Letter case:** on Windows a path or an import in another case than on disk is matched anyway. On macOS it is not, so `biome check SRC`
   there may match no layer.

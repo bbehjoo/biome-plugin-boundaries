@@ -329,6 +329,7 @@ test("a package is seen from every folder that asks for it, and from folders tha
     ["protocol-and-scripts", { ...db(""), ...use("apps/a", "workspace:*"), "scripts/x.ts": `import "@acme/db";\n` }, ["apps/a/x.ts", "scripts/x.ts"]],
     // The package.json files that ask come after the package in the list of files, and before it.
     ["asker-sorts-later", { ...db("webapp/"), "package.json": { dependencies: { "@acme/db": "^0.9.0" } }, "webapp/package.json": { workspaces: ["packages/*", "apps/*"] }, ...use("webapp/apps/a", "*"), ...use("webapp/packages/ui", "*"), "webapp/packages/ui/package.json": { name: "@acme/ui", dependencies: { "@acme/db": "*" } } }, ["webapp/apps/a/x.ts", "webapp/packages/ui/x.ts"]],
+    ["peer-range-is-not-an-asker", { ...db(""), ...use("apps/a", "file:../../packages/db"), ...use("apps/plugin", ""), "apps/plugin/package.json": { peerDependencies: { "@acme/db": "^1.0.0" } } }, ["apps/a/x.ts", "apps/plugin/x.ts"]],
     ["nearest-asker-decides", { ...db("webapp/"), "webapp/package.json": { workspaces: ["packages/*", "apps/*"] }, ...use("webapp/apps/a", "*"), ...use("e2e", "1.0.0"), ...use("e2e/local", "file:../../webapp/packages/db") }, ["e2e/local/x.ts", "webapp/apps/a/x.ts"]],
   ]) assert.deepEqual(check(tiny(name, config, undefined, tree)).found.map((d) => d.file).sort(), files, name);
 });

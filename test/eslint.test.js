@@ -113,3 +113,55 @@ for (const fixture of ["layered", "monorepo"]) {
     assert.deepEqual({ onlyBiome: ours.filter((x) => !theirs.includes(x)), onlyEslint: theirs.filter((x) => !ours.includes(x)) }, DIFFERENCES[fixture]);
   });
 }
+
+// The ESLint config in the README's switching guide, in its older and its current form, against the Biome config in Setup.
+const names = ["shared", "features", "app"];
+const type = (types) => ({ element: { types } });
+const SWITCHING = {
+  "boundaries/dependencies": {
+    default: "disallow",
+    policies: [
+      { from: type(names), allow: { to: type("shared") } },
+      { from: type("app"), allow: { to: type("features") } },
+    ],
+  },
+  "boundaries/element-types": {
+    default: "disallow",
+    rules: [
+      { from: ["*"], allow: ["shared"] },
+      { from: ["app"], allow: ["features"] },
+    ],
+  },
+};
+
+for (const [rule, options] of Object.entries(SWITCHING)) {
+  test(`switching guide: same violations as ${rule}`, async () => {
+    const dir = setup("switching", `switching-${rule.split("/")[1]}`);
+    sync(dir);
+    const linter = new ESLint({
+      cwd: dir,
+      overrideConfigFile: true,
+      overrideConfig: [
+        {
+          files: ["**/*.ts"],
+          languageOptions: { parser },
+          plugins: { boundaries },
+          settings: {
+            "boundaries/elements": [
+              { type: "shared", pattern: "src/shared" },
+              { type: "features", pattern: "src/features/*" },
+              { type: "app", pattern: "src/app" },
+            ],
+            "boundaries/root-path": dir,
+            "import/resolver": { typescript: { project: path.join(dir, "tsconfig.json") } },
+          },
+          rules: { [rule]: ["error", options] },
+        },
+      ],
+    });
+    const theirs = (await linter.lintFiles(["src/**/*.ts"])).flatMap((r) => r.messages.map((m) => `${path.relative(dir, r.filePath).replace(/\\/g, "/")}:${m.line}`)).sort();
+    const ours = check(dir).found.map((d) => `${d.file}:${d.line}`).sort();
+    assert.deepEqual(ours, ["src/features/cart/index.ts:2", "src/features/cart/index.ts:4", "src/shared/ui/button.ts:2", "src/shared/ui/button.ts:3"]);
+    assert.deepEqual(theirs, ours);
+  });
+}

@@ -145,6 +145,41 @@ Svelte file only the first script block is checked, and in an Astro file only th
 On two test projects both report the same imports, apart from these: `import { type A }` counts as a type import here, and ESLint needs extra
 parsers for Vue. The tests list every difference.
 
+### Switching
+
+This ESLint config
+
+```js
+settings: {
+  "boundaries/elements": [
+    { type: "shared", pattern: "src/shared" },
+    { type: "features", pattern: "src/features/*" },
+    { type: "app", pattern: "src/app" },
+  ],
+},
+rules: {
+  "boundaries/element-types": ["error", {
+    default: "disallow",
+    rules: [
+      { from: ["*"], allow: ["shared"] },
+      { from: ["app"], allow: ["features"] },
+    ],
+  }],
+},
+```
+
+is the config in [Setup](#setup). A test checks that both report the same imports, also with the newer `boundaries/dependencies` rule.
+
+| eslint-plugin-boundaries | Here |
+|---|---|
+| `{ type: "shared", pattern: "src/shared" }` | `shared: "src/shared/**"` |
+| `pattern: "src/features/*"`, where each folder is an element of its own | `features: { files: "src/features/*/**", isolate: true }` |
+| `disallow` in a rule | `deny` |
+| `default: "disallow"` | The default, so leave it out |
+| `importKind: "type"`, or `kind: "type"` in `dependency` | `kind: "type"` |
+| `boundaries/entry-point` | A layer for the entry files, such as `api: "src/features/*/index.ts"`, above `features` |
+| `boundaries/external` | None. Imports of npm packages are not checked |
+
 ## About
 
 AI tools were used to write this code. The tests run the real `biome check` on small projects and compare the results with
